@@ -3,7 +3,7 @@
 use datafusion::common::Column;
 use datafusion::logical_expr::Expr;
 use datafusion::logical_expr::logical_plan::{Aggregate, LogicalPlan};
-use z3::ast::Int;
+use z3::ast::{Bool, Int};
 
 use super::op_output::{self, ranges};
 use super::{col, column_index, determined, key_column, strip_alias, unproject};
@@ -25,7 +25,9 @@ impl<'a> Analyzer<'a> {
     ///   its input's (not for floats, merged by SQL equality); another key
     ///   has its expression's `ndv` bound ([`Self::expr_ndv`]). `count`
     ///   columns sum to at most `l`; `min` and `max` take their argument's
-    ///   range ([`Self::aggregate_ranges`]).
+    ///   range ([`Self::aggregate_ranges`]). A `count`'s greatest value is
+    ///   a key's degree ([`Self::group_count`]), and a key column's degree
+    ///   is within its input's ([`Self::group_key_degree`]).
     /// - **When**: ROLLUP, CUBE and GROUPING SETS get nothing: they may emit
     ///   more rows than they read.
     pub fn aggregate(&mut self, plan: &LogicalPlan, agg: &Aggregate) -> OpOutput {
@@ -72,6 +74,8 @@ impl<'a> Analyzer<'a> {
             factors.push(&o.ndv[j]);
         }
         self.assert_property("wider", within(&op_output::columns(&o, &l, &columns)));
+        self.group_key_degree(&o, &l, &columns);
+        self.group_count(agg, &o, &l);
         if let Some(p) = product(&factors, self.max_product) {
             self.assert(o.card.le(p));
         }
@@ -136,6 +140,62 @@ impl<'a> Analyzer<'a> {
             };
             node = self.nodes[node].inputs[0];
         }
+    }
+
+    /// `group key degree`, part of [`Self::aggregate`]: `columns` pairs
+    /// each key column with its input's.
+    ///
+    /// - **Claim**: `deg(k) ≤ deg_l(k)` for each key column `k`.
+    /// - **Why**: the groups with `k = v` have disjoint, nonempty sets of
+    ///   the input's rows with `k = v`.
+    /// - **Not here**: `Distinct`, a [`subset`](Self::subset) of its input,
+    ///   already has it.
+    pub fn group_key_degree(&self, o: &OpOutput, l: &OpOutput, columns: &[(usize, usize)]) {
+        let claims = columns
+            .iter()
+            .filter_map(|&(j, i)| Some(o.deg[j].as_ref()?.le(l.deg[i].as_ref()?)))
+            .collect();
+        self.assert_property("group key degree", claims);
+    }
+
+    /// `group count`, part of [`Self::aggregate`]: a group's `count` is at
+    /// most its rows, all of one key value.
+    ///
+    /// - **Claim**: for a `count` column `j` with range variables, by a
+    ///   single key `k`, counting every row (`count(*)`, or `count(c)` with
+    ///   `c` never NULL; no `DISTINCT`, no `FILTER`): `X ≥ 1 ⇒ max(j) =
+    ///   deg_l(k) ∧ min(j) ≥ 1`. Any other `count`, or by each of several
+    ///   keys: `X ≥ 1 ⇒ max(j) ≤ deg_l(k)`.
+    /// - **Why**: one group per value of `k`, NULL included, holding all
+    ///   its rows. Over no rows there is no group, and no count.
+    pub fn group_count(&self, agg: &Aggregate, o: &OpOutput, l: &OpOutput) {
+        let in_schema = agg.input.schema();
+        let groups = agg.group_expr.len();
+        let keys: Vec<&Int> = agg
+            .group_expr
+            .iter()
+            .filter_map(|e| l.deg[column_index(&agg.input, e)?].as_ref())
+            .collect();
+        let nonempty = o.card.ge(int(1));
+        let mut claims = vec![];
+        for (n, e) in agg.aggr_expr.iter().enumerate() {
+            let Expr::AggregateFunction(f) = strip_alias(e) else { continue };
+            let j = groups + n;
+            let (Some(lo), Some(hi)) = (&o.min[j], &o.max[j]) else { continue };
+            if f.func.name() != "count" {
+                continue;
+            }
+            let every_row = f.params.filter.is_none()
+                && !f.params.distinct
+                && f.params.args.iter().all(|a| l.facts.dom(a, in_schema).never_null());
+            for deg in &keys {
+                claims.push(match every_row && groups == 1 {
+                    true => nonempty.implies(Bool::and(&[hi.eq(*deg), lo.ge(int(1))])),
+                    false => nonempty.implies(hi.le(*deg)),
+                });
+            }
+        }
+        self.assert_property("group count", claims);
     }
 
     /// Part of [`Self::aggregate`]: a MIN's or MAX's values are its

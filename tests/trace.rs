@@ -169,6 +169,32 @@ async fn degree_loss_is_traced() {
     assert!(t.constraints.iter().any(|c| c.function == "subset link" && c.smt.contains("_deg")), "{t:#?}");
 }
 
+/// Where degrees come from: a group's count, an empty `HAVING`, a
+/// partition's row numbers, and a composite key.
+#[tokio::test]
+async fn degree_evidence_is_traced() {
+    let ctx = shop().await;
+    ctx.sql("CREATE TABLE items (o BIGINT, n BIGINT, PRIMARY KEY (o, n))").await.unwrap();
+    let options = Options { trace: true, ..Default::default() };
+    let functions = |sql: &'static str| {
+        let ctx = ctx.clone();
+        let options = options.clone();
+        async move {
+            let a = Analysis::sql(&ctx, sql).await.unwrap().options(options).build().unwrap();
+            a.trace.unwrap().constraints.iter().map(|c| c.function.clone()).collect::<Vec<_>>()
+        }
+    };
+    let grouped = functions("SELECT age, count(*) FROM users GROUP BY age HAVING count(*) > 3").await;
+    for f in ["group count", "empty filter", "group key degree"] {
+        assert!(grouped.contains(&f.to_string()), "no {f} in {grouped:?}");
+    }
+    let numbered =
+        functions("SELECT * FROM (SELECT age, row_number() OVER (PARTITION BY age) AS rn FROM users) WHERE rn > 2").await;
+    assert!(numbered.contains(&"row number degree".to_string()), "{numbered:?}");
+    let keyed = functions("SELECT * FROM items JOIN orders ON items.o = orders.id").await;
+    assert!(keyed.contains(&"key extension".to_string()), "{keyed:?}");
+}
+
 #[tokio::test]
 async fn every_operators_bound_is_proven_from_its_own_subtree() {
     let a = traced_sized("SELECT * FROM users WHERE age > 30").await;

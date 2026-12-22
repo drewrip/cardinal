@@ -90,7 +90,7 @@ use datafusion::logical_expr::logical_plan::{
 };
 use datafusion::logical_expr::utils::split_conjunction;
 use datafusion::logical_expr::{BinaryExpr, Cast, Expr, ExprSchemable, Operator, TryCast};
-use z3::ast::Int;
+use z3::ast::{Bool, Int};
 
 use crate::analysis::{Analyzer, RawScan, OpOutput, ScanKind, inexact_filters, int, max, min, product, range_names};
 use crate::domain::{self, Dom, Facts};
@@ -195,6 +195,8 @@ impl<'a> Analyzer<'a> {
     /// - **Claim**: as [`Self::pass_through`] for the input's columns.
     ///   `row_number`, `rank` and `dense_rank` are `≥ 1`, and `row_number`
     ///   with its partition columns is unique ([`Self::window_functions`]).
+    ///   Their greatest value is a partition key's degree
+    ///   ([`Self::row_number_degree`]).
     pub fn window(&mut self, plan: &LogicalPlan, p: &Window) -> OpOutput {
         let mut o = self.pass_through("Window", plan, &p.input);
         self.window_functions(plan, &p.input, &p.window_expr, &mut o);
@@ -206,6 +208,7 @@ impl<'a> Analyzer<'a> {
     /// - **Claim**: a [`subset`](Self::subset) of the input, with no more
     ///   duplicates per column. For `a = b`: `ndv(a) = ndv(b)` ([`Self::filter_ndv`]). `a < b` orders their
     ///   ranges ([`Self::range_pairs`]). The predicate's domains hold above.
+    ///   No row passing `c > k` caps `c` ([`Self::empty_filter`]).
     /// - **When**: `a = b` skips floats, whose SQL equality merges values
     ///   distinct as bits (`-0.0 = 0.0`).
     pub fn filter(&mut self, plan: &LogicalPlan, f: &Filter) -> OpOutput {
@@ -214,6 +217,7 @@ impl<'a> Analyzer<'a> {
         self.subset(&o, &l, &aligned(l.ndv.len(), 0));
         self.filter_ndv(&f.predicate, &f.input, &o);
         self.range_pairs(&f.predicate, plan, &o);
+        self.empty_filter(&f.predicate, &f.input, &o, &l);
         o.inherit(&l);
         o.facts.assume(&f.predicate, plan.schema());
         o
@@ -482,6 +486,9 @@ impl<'a> Analyzer<'a> {
                     f.facts.assume(filter, plan.schema());
                     self.range_pairs(filter, plan, &f);
                 }
+                if let [filter] = &scan.filters[..] {
+                    self.empty_filter(filter, plan, &f, &out);
+                }
             }
             out = f;
         }
@@ -502,6 +509,7 @@ impl<'a> Analyzer<'a> {
             }
             let c = col(plan, n + i);
             o.facts.add(&c, Dom::at_least(1), plan.schema());
+            self.row_number_degree(input, &w.params.partition_by, name == "row_number", n + i, o);
             let Some(partition) = row_number(e) else { continue };
             let key: Option<Vec<Expr>> = partition
                 .iter()
@@ -512,6 +520,75 @@ impl<'a> Analyzer<'a> {
                 o.subset_bounds.keys.push(key);
             }
         }
+    }
+
+    /// `row number degree`, part of [`Self::window`]: output column `j` of
+    /// `o` numbers or ranks each partition by `partition` (columns of
+    /// `input`, whose rows `o` has, its columns first).
+    ///
+    /// - **Claim**: `row_number()` by a single key `k`: `X ≥ 1 ⇒ max(j) =
+    ///   deg(k) ∧ min(j) ≥ 1`. `rank()` or `dense_rank()`, or by each of
+    ///   several keys: `X ≥ 1 ⇒ max(j) ≤ deg(k)`.
+    /// - **When**: `j` has range variables.
+    /// - **Why**: a partition holds the rows of one key value, NULL
+    ///   included, which `row_number` numbers `1, 2, …` and a rank at most
+    ///   that.
+    pub fn row_number_degree(&self, input: &LogicalPlan, partition: &[Expr], numbers: bool, j: usize, o: &OpOutput) {
+        let (Some(lo), Some(hi)) = (&o.min[j], &o.max[j]) else { return };
+        let keys: Vec<&Int> = partition.iter().filter_map(|p| o.deg[column_index(input, p)?].as_ref()).collect();
+        let nonempty = o.card.ge(int(1));
+        let claims = keys
+            .iter()
+            .map(|deg| match numbers && partition.len() == 1 {
+                true => nonempty.implies(Bool::and(&[hi.eq(*deg), lo.ge(int(1))])),
+                false => nonempty.implies(hi.le(*deg)),
+            })
+            .collect();
+        self.assert_property("row number degree", claims);
+    }
+
+    /// `empty filter`: of `o`, the rows of `input` (`l`) that `predicate`
+    /// keeps.
+    ///
+    /// - **Claim**: `X = 0 ∧ l ≥ 1 ⇒ max_l(c) ≤ k` for `c > k`, and the
+    ///   like for `≥`, `<`, `≤` (`min_l(c) ≥ k` for `c < k`): the ends that
+    ///   the negated comparison's domain gives.
+    /// - **When**: `predicate` is a single comparison of a column `c` with
+    ///   range variables and never NULL on `input` with a constant `k`. A
+    ///   further conjunct voids it.
+    /// - **Why**: no row passes, so every row fails it, and a non-NULL `c`
+    ///   fails `c > k` only if `c ≤ k`.
+    pub fn empty_filter(&self, predicate: &Expr, input: &LogicalPlan, o: &OpOutput, l: &OpOutput) {
+        let schema = input.schema();
+        let Expr::BinaryExpr(BinaryExpr { left, op, right }) = strip_alias(predicate) else { return };
+        if !matches!(op, Operator::Gt | Operator::GtEq | Operator::Lt | Operator::LtEq) {
+            return;
+        }
+        let constant = |e: &Expr| e.column_refs().is_empty() && !opaque(e);
+        let c = match (strip_alias(left), strip_alias(right)) {
+            (Expr::Column(c), k) | (k, Expr::Column(c)) if constant(k) => c,
+            _ => return,
+        };
+        let Ok(i) = schema.index_of_column(c) else { return };
+        let (Some(lo), Some(hi)) = (&l.min[i], &l.max[i]) else { return };
+        let column = Expr::Column(c.clone());
+        if !l.facts.dom(&column, schema).never_null() {
+            return;
+        }
+        let Some(negated) = op.negate() else { return };
+        let mut failing = Facts::default();
+        failing.assume(&Expr::BinaryExpr(BinaryExpr::new(left.clone(), negated, right.clone())), schema);
+        let (from, to) = failing.dom(&column, schema).int_range();
+        let (any_from, any_to) = Facts::default().dom(&column, schema).int_range();
+        let empty = Bool::and(&[o.card.eq(int(0)), l.card.ge(int(1))]);
+        let mut claims = vec![];
+        if let Some(from) = from.filter(|_| from != any_from).and_then(|v| i64::try_from(v).ok()) {
+            claims.push(empty.implies(lo.ge(Int::from_i64(from))));
+        }
+        if let Some(to) = to.filter(|_| to != any_to).and_then(|v| i64::try_from(v).ok()) {
+            claims.push(empty.implies(hi.le(Int::from_i64(to))));
+        }
+        self.assert_property("empty filter", claims);
     }
 
     /// `Subquery`, `SubqueryAlias` and `Repartition`: the input's rows, whose

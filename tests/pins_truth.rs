@@ -46,10 +46,11 @@ fn written() -> Vec<(String, String)> {
     out
 }
 
-/// The fixture queries: TPC-H and the hand-written extras.
+/// The fixture queries: TPC-H, the hand-written extras, and the degree
+/// probes.
 fn fixture_queries() -> Vec<(String, String)> {
     let mut out = vec![];
-    for dir in ["tpch", "extra"] {
+    for dir in ["tpch", "extra", "deg"] {
         for (name, _) in fixtures::fixtures(dir) {
             out.push((format!("{dir}_{name}"), fixtures::query(dir, &name)));
         }

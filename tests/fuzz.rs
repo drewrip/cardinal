@@ -165,7 +165,12 @@ impl Gen {
                          FROM ({a}) {t} GROUP BY 1"
                     )
                 } else if self.r.chance(40) {
-                    format!("SELECT {t}.{c} AS c0, count(*) AS c1 FROM ({a}) {t} GROUP BY {t}.{c}")
+                    // A threshold on the counts: a key's degree, often none left.
+                    let having = match self.r.chance(50) {
+                        true => format!(" HAVING count(*) > {}", self.r.range(0, 4)),
+                        false => String::new(),
+                    };
+                    format!("SELECT {t}.{c} AS c0, count(*) AS c1 FROM ({a}) {t} GROUP BY {t}.{c}{having}")
                 } else {
                     format!(
                         "SELECT {t}.c0, TRY_CAST(sum({t}.c1) AS BIGINT) AS c1 FROM ({a}) {t} \

@@ -11,10 +11,10 @@
 //! |---|---|
 //! | a count is made (`Analyzer::new_var`) | [`non_negative`](Analyzer::non_negative) |
 //! | an output is made (`Analyzer::fresh`) | [`ndv_within_rows`](Analyzer::ndv_within_rows), [`nonempty_ndv`](Analyzer::nonempty_ndv), [`boolean_ndv`](Analyzer::boolean_ndv), [`degree_within_rows`](Analyzer::degree_within_rows), [`degree_from_ndv`](Analyzer::degree_from_ndv) |
-//! | a stored table is scanned ([`Analyzer::scan`]) | [`composite_key`](Analyzer::composite_key), [`referenced_size`](Analyzer::referenced_size), with reference plans ([`crate::joint`]) only |
+//! | a stored table is scanned ([`Analyzer::scan`]) | [`composite_key`](Analyzer::composite_key) and its [`key_extension`](Analyzer::key_extension), [`referenced_size`](Analyzer::referenced_size), with reference plans ([`crate::joint`]) only |
 //! | its rule is done (`Analyzer::finish`), by its domains | [`empty_domain`](Analyzer::empty_domain), [`ndv_within_domain`](Analyzer::ndv_within_domain), [`range_within_domain`](Analyzer::range_within_domain) |
 //! | 〃, by its subset bounds | [`bounded_sum`](Analyzer::bounded_sum), [`nulls_and_values`](Analyzer::nulls_and_values) |
-//! | 〃, by its keys | [`key_ndv`](Analyzer::key_ndv), `unique_columns` |
+//! | 〃, by its keys | [`key_ndv`](Analyzer::key_ndv), `unique_columns`, [`key_extension`](Analyzer::key_extension) |
 //!
 //! # Given an input
 //!
@@ -252,6 +252,7 @@ impl Analyzer<'_> {
                 .collect();
             let Some(positions) = positions else { continue };
             let sizes: Vec<Option<u128>> = positions.iter().map(|&i| out.facts.dom(&col(plan, i), schema).size()).collect();
+            self.key_extension(out, &positions, &sizes);
             let determining = self.determining(plan, &positions, &sizes);
             let mut constant: u128 = 1;
             let mut factors: Vec<&Int> = vec![];
@@ -268,6 +269,43 @@ impl Analyzer<'_> {
                 self.assert(out.card.le(p * int(constant as u64)));
             }
         }
+    }
+
+    /// `key extension`: the columns at `positions` are unique together
+    /// (NULLs equal), each column's domain holding `sizes` values if known.
+    ///
+    /// - **Claim**: `deg(a) ≤ Π` of the other columns' `ndv`, a column whose
+    ///   domain holds `n` values counting as `n`, for each column `a`.
+    /// - **When**: at most one other column's `ndv` is a factor, so the
+    ///   claim is linear.
+    /// - **Why**: the rows with `a = v` differ on the other columns.
+    /// - **Not done**: with two or more `ndv` factors the claim holds too,
+    ///   and could be asserted within `max_product`, but it multiplies
+    ///   unknowns, which slows the solver. It is left out.
+    pub fn key_extension(&self, out: &OpOutput, positions: &[usize], sizes: &[Option<u128>]) {
+        let mut claims = vec![];
+        for (n, &a) in positions.iter().enumerate() {
+            let Some(deg) = &out.deg[a] else { continue };
+            let mut constant: u128 = 1;
+            let mut factors: Vec<&Int> = vec![];
+            for (m, &b) in positions.iter().enumerate() {
+                match sizes[m] {
+                    _ if m == n || b == a => {}
+                    Some(k) => constant = constant.saturating_mul(k),
+                    None => factors.push(&out.ndv[b]),
+                }
+            }
+            if constant > u64::MAX as u128 {
+                continue;
+            }
+            match factors[..] {
+                [] => claims.push(deg.le(int(constant as u64))),
+                [f] => claims.push(deg.le(f * int(constant as u64))),
+                // Sound, but a product of unknowns: left out (see above).
+                _ => {}
+            }
+        }
+        self.assert_property("key extension", claims);
     }
 
     /// `bounded sum`.
@@ -368,6 +406,10 @@ impl Analyzer<'_> {
                 })
                 .collect();
             if let Some(positions) = positions {
+                let schema = &scan.projected_schema;
+                let sizes: Vec<Option<u128>> =
+                    positions.iter().map(|&i| out.facts.dom(&super::field_col(schema, i), schema).size()).collect();
+                self.key_extension(out, &positions, &sizes);
                 let factors: Vec<&Int> = positions.iter().map(|i| &out.ndv[*i]).collect();
                 if let Some(p) = product(&factors, self.max_product) {
                     self.assert(out.card.le(p));
