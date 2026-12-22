@@ -24,8 +24,8 @@ use crate::{Error, Result, Validation};
 
 /// Evaluates `nodes` bottom-up and returns the actual value of every variable
 /// of every node that could be evaluated, as (variable, value), children before
-/// parents: each node's row count, then each output column's distinct count.
-/// Also the least and greatest non-NULL value of each column with min and
+/// parents: each node's row count, then each output column's distinct count,
+/// then each degreed column's greatest degree. Also the least and greatest non-NULL value of each column with min and
 /// max variables (none for a column without a value), by variable, each
 /// with how many counts come before it.
 ///
@@ -58,6 +58,7 @@ pub(crate) async fn evaluate(
             && let Some(batches) = run(&state, &raw.plan).await
         {
             record(&mut counts, &raw.var, &raw.ndv_vars, &measure(&batches, raw.ndv_vars.len()));
+            degrees(&mut counts, &batches, &raw.deg_vars);
             ranges(&mut ends, counts.len(), &batches, &raw.min_vars, &raw.max_vars);
         }
         // A subquery's result is its plan's result; the wrapper has no physical
@@ -67,6 +68,15 @@ pub(crate) async fn evaluate(
             && let Some(values) = measured[input].clone()
         {
             record(&mut counts, &node.var, &node.ndv_vars, &values);
+            // The wrapper's columns are its plan's: so are their degrees.
+            let theirs = &nodes[input].deg_vars;
+            for (mine, theirs) in node.deg_vars.iter().zip(theirs) {
+                if let (Some(mine), Some(theirs)) = (mine, theirs)
+                    && let Some(&(_, v)) = counts.iter().rev().find(|(n, _)| n == theirs)
+                {
+                    counts.push((mine.clone(), v));
+                }
+            }
             outputs.push(outputs[input].clone());
             measured.push(Some(values));
             continue;
@@ -119,6 +129,7 @@ pub(crate) async fn evaluate(
         };
         let values = measure(&batches, node.ndv_vars.len());
         record(&mut counts, &node.var, &node.ndv_vars, &values);
+        degrees(&mut counts, &batches, &node.deg_vars);
         if broken.is_none() {
             broken = node.dependencies.iter().find_map(|d| breaks(&batches, d)).map(|why| format!("{}: {why}", node.var));
         }
@@ -191,6 +202,35 @@ fn distinct(batches: &[RecordBatch], j: usize) -> Option<u64> {
         }
     }
     Some(seen.len() as u64)
+}
+
+/// Each column's greatest degree, for those with a variable `vars`: the
+/// rows of its most common value, NULLs equal, compared by the row format
+/// as [`distinct`] does; 0 without rows. A column the row format cannot
+/// encode is left free.
+fn degrees(counts: &mut Vec<(String, u64)>, batches: &[RecordBatch], vars: &[Option<String>]) {
+    for (j, var) in vars.iter().enumerate() {
+        let Some(var) = var else { continue };
+        if let Some(d) = max_degree(batches, j) {
+            counts.push((var.clone(), d));
+        }
+    }
+}
+
+fn max_degree(batches: &[RecordBatch], j: usize) -> Option<u64> {
+    let Some(first) = batches.first() else {
+        return Some(0);
+    };
+    let data_type = first.schema().field(j).data_type().clone();
+    let converter = RowConverter::new(vec![SortField::new(data_type)]).ok()?;
+    let mut seen: HashMap<Vec<u8>, u64> = HashMap::new();
+    for b in batches {
+        let rows = converter.convert_columns(&[Arc::clone(b.column(j))]).ok()?;
+        for row in rows.iter() {
+            *seen.entry(row.as_ref().to_vec()).or_default() += 1;
+        }
+    }
+    Some(seen.values().copied().max().unwrap_or(0))
 }
 
 fn record(counts: &mut Vec<(String, u64)>, var: &str, ndv_vars: &[String], values: &[Option<u64>]) {

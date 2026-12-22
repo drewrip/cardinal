@@ -284,11 +284,17 @@ fn analyze(
     let mut stats = BuildStats::default();
     let start = Instant::now();
     let mut a = Analyzer::new(resolve, options.max_product, &options.foreign_keys, options.trace).with_ranges(plan);
+    if options.degrees {
+        a = a.with_degrees(plan);
+    }
     a.limits = options.limits;
     let joint = !plans.is_empty();
     if joint {
         a.referenced_sizes = true;
         a.ranged.extend(joint::ranged(plan, plans, options));
+        if options.degrees {
+            a.degreed.extend(joint::degreed(plan, plans, options));
+        }
     }
     let root = a.visit(plan).card;
     let (own, own_scans, own_vars) = (a.nodes.len(), a.scans.len(), a.vars.len());

@@ -71,12 +71,12 @@
 //!
 //! | kind | relation | premise | claims | label |
 //! |---|---|---|---|---|
-//! | any | same rows | one class | card, each column's ndv, min, max equal; count-only: card | `eq link` |
-//! | `Spj` | subset | `P1 ⇒ P2` | card, each base column's within and its duplicates within | `subset link` |
+//! | any | same rows | one class | card, each column's ndv, min, max, deg equal; count-only: card | `eq link` |
+//! | `Spj` | subset | `P1 ⇒ P2` | card, each base column's within, its duplicates within, its degree's loss bounded | `subset link` |
 //! | `Spj` | disjoint | `¬(P1 ∧ P2)` | cards' sum within the inputs' product | `disjoint link` |
-//! | `Agg` | fewer keys | same input, `∅ ≠ K ⊊ K'` | card `≤`; `K`'s columns equal | `fewer link` |
-//! | `Agg` | subset input | input `⊆` (σ), `∅ ≠ σ(K) ⊆ K'` | card `≤`; `K`'s columns within | `fewer link` |
-//! | semi | subset | left `⊆` (σ), right `⊆` (ρ), `on` equal under σ, ρ | card, the left's columns within, their duplicates within | `subset link` |
+//! | `Agg` | fewer keys | same input, `∅ ≠ K ⊊ K'` | card `≤`; `K`'s columns equal, not their degrees | `fewer link` |
+//! | `Agg` | subset input | input `⊆` (σ), `∅ ≠ σ(K) ⊆ K'` | card `≤`; `K`'s columns within, not their degrees | `fewer link` |
+//! | semi | subset | left `⊆` (σ), right `⊆` (ρ), `on` equal under σ, ρ | card, the left's columns within, their duplicates within, their degrees' loss bounded | `subset link` |
 //! | anti | subset | left `⊆` (σ), right `⊇` (ρ), `on` equal under σ, ρ | as semi | `subset link` |
 //! | semi, anti | split | same left, right, `on`; anti not null-aware | `\|semi\| + \|anti\| = \|left\|` | `split link` |
 //! | `Agg` | regroup | over an `Agg` of input `I`, `∅ ≠ K` some of its keys; an `Agg` of `I` by `K` | card, `K`'s columns equal | `regroup link` |
@@ -241,6 +241,7 @@ struct Column3 {
     ndv: Int,
     min: Option<Int>,
     max: Option<Int>,
+    deg: Option<Int>,
 }
 
 impl Class {
@@ -881,7 +882,8 @@ impl<'a, 'b> Link<'a, 'b> {
                 let mut claims = properties::fewer(&cx.card, &cy.card);
                 for (k, m) in pairs {
                     let (Some(p), Some(q)) = (cx.columns.get(&base_column(0, &k)), cy.columns.get(&base_column(0, &m))) else { continue };
-                    let pairs = column3_pairs(p, q);
+                    // More keys split a value's rows into more groups.
+                    let pairs: Vec<Pair> = column3_pairs(p, q).into_iter().filter(|p| !matches!(p, Pair::Deg(..))).collect();
                     claims.extend(if ix == iy { properties::same(&pairs) } else { properties::within(&pairs) });
                 }
                 self.assert_link("fewer link", claims);
@@ -941,7 +943,7 @@ impl<'a, 'b> Link<'a, 'b> {
 
     /// Synthetic variables for the class of `members` (each with its
     /// columns over the class's): card, and per column any member has,
-    /// ndv, and min and max if any member has them.
+    /// ndv, and min, max and deg if any member has them.
     fn synthetic(&mut self, members: &[(usize, Vec<Option<Column>>)]) -> Class {
         let base = format!("eq{}", self.synthetic);
         self.synthetic += 1;
@@ -951,13 +953,16 @@ impl<'a, 'b> Link<'a, 'b> {
             for (j, c) in cols.iter().enumerate() {
                 let Some(c) = c else { continue };
                 let n = columns.len();
-                let q3 = columns.entry(c.clone()).or_insert_with(|| Column3 { ndv: Int::new_const(format!("{base}_c{n}")), min: None, max: None });
+                let q3 = columns.entry(c.clone()).or_insert_with(|| Column3 { ndv: Int::new_const(format!("{base}_c{n}")), min: None, max: None, deg: None });
                 let name = q3.ndv.to_string();
                 if q.min[j].is_some() && q3.min.is_none() {
                     q3.min = Some(Int::new_const(format!("{name}_min")));
                 }
                 if q.max[j].is_some() && q3.max.is_none() {
                     q3.max = Some(Int::new_const(format!("{name}_max")));
+                }
+                if q.deg[j].is_some() && q3.deg.is_none() {
+                    q3.deg = Some(Int::new_const(format!("{name}_deg")));
                 }
             }
         }
@@ -1186,8 +1191,9 @@ fn eq_link(a: &Analyzer, x: usize, columns: &[Option<Column>], class: &Class) ->
 
 /// `sub`'s rows are among `sup`'s, `sub`'s input `k` being `sup`'s
 /// `σ[k]`: `|sub| ≤ |sup|`, each column's values within
-/// ([`properties::within`]) and its duplicates within
-/// ([`properties::fewer_duplicates`]).
+/// ([`properties::within`]), its duplicates within
+/// ([`properties::fewer_duplicates`]) and its degree's loss bounded
+/// ([`properties::bounded_loss`]).
 fn subset_link(sub: &Class, sup: &Class, sigma: &[usize]) -> Vec<Bool> {
     let card = Pair::Card(&sub.card, &sup.card);
     let mut claims = properties::within(&[card]);
@@ -1196,6 +1202,8 @@ fn subset_link(sub: &Class, sup: &Class, sigma: &[usize]) -> Vec<Bool> {
         let pairs = column3_pairs(q, p);
         claims.extend(properties::within(&pairs));
         claims.extend(properties::fewer_duplicates(&[card, pairs[0]]));
+        let degs = pairs.iter().filter(|p| matches!(p, Pair::Deg(..)));
+        claims.extend(properties::bounded_loss(&std::iter::once(card).chain(degs.copied()).collect::<Vec<_>>()));
     }
     claims
 }
@@ -1229,6 +1237,7 @@ struct Quantities {
     ndv: Vec<Int>,
     min: Vec<Option<Int>>,
     max: Vec<Option<Int>>,
+    deg: Vec<Option<Int>>,
 }
 
 impl Quantities {
@@ -1240,12 +1249,13 @@ impl Quantities {
             ndv: n.ndv_vars.iter().map(int).collect(),
             min: n.min_vars.iter().map(|v| v.as_ref().map(int)).collect(),
             max: n.max_vars.iter().map(|v| v.as_ref().map(int)).collect(),
+            deg: n.deg_vars.iter().map(|v| v.as_ref().map(int)).collect(),
         }
     }
 }
 
-/// Column `j` of `q` paired with `p`: `Ndv`, and `Min` and `Max` where
-/// both have them.
+/// Column `j` of `q` paired with `p`: `Ndv`, and `Min`, `Max` and `Deg`
+/// where both have them.
 fn column_pairs<'q>(q: &'q Quantities, j: usize, p: &'q Column3) -> Vec<Pair<'q>> {
     let mut out = vec![Pair::Ndv(&q.ndv[j], &p.ndv)];
     if let (Some(a), Some(b)) = (&q.min[j], &p.min) {
@@ -1254,11 +1264,14 @@ fn column_pairs<'q>(q: &'q Quantities, j: usize, p: &'q Column3) -> Vec<Pair<'q>
     if let (Some(a), Some(b)) = (&q.max[j], &p.max) {
         out.push(Pair::Max(a, b));
     }
+    if let (Some(a), Some(b)) = (&q.deg[j], &p.deg) {
+        out.push(Pair::Deg(a, b));
+    }
     out
 }
 
-/// Two classes' columns paired: `Ndv`, and `Min` and `Max` where both have
-/// them.
+/// Two classes' columns paired: `Ndv`, and `Min`, `Max` and `Deg` where
+/// both have them.
 fn column3_pairs<'q>(q: &'q Column3, p: &'q Column3) -> Vec<Pair<'q>> {
     let mut out = vec![Pair::Ndv(&q.ndv, &p.ndv)];
     if let (Some(a), Some(b)) = (&q.min, &p.min) {
@@ -1266,6 +1279,9 @@ fn column3_pairs<'q>(q: &'q Column3, p: &'q Column3) -> Vec<Pair<'q>> {
     }
     if let (Some(a), Some(b)) = (&q.max, &p.max) {
         out.push(Pair::Max(a, b));
+    }
+    if let (Some(a), Some(b)) = (&q.deg, &p.deg) {
+        out.push(Pair::Deg(a, b));
     }
     out
 }
@@ -1277,7 +1293,7 @@ fn own(a: &Analyzer, x: usize, columns: &[Option<Column>]) -> Class {
     let mut out = BTreeMap::new();
     for (j, col) in columns.iter().enumerate() {
         if let Some(col) = col {
-            out.entry(col.clone()).or_insert_with(|| Column3 { ndv: q.ndv[j].clone(), min: q.min[j].clone(), max: q.max[j].clone() });
+            out.entry(col.clone()).or_insert_with(|| Column3 { ndv: q.ndv[j].clone(), min: q.min[j].clone(), max: q.max[j].clone(), deg: q.deg[j].clone() });
         }
     }
     Class { card: q.card, columns: out, exprs: HashMap::new() }
@@ -1724,7 +1740,7 @@ mod tests {
             card: Int::new_const(name),
             columns: cols
                 .iter()
-                .map(|c| (col(c), Column3 { ndv: Int::new_const(format!("{name}_{c}")), min: None, max: None }))
+                .map(|c| (col(c), Column3 { ndv: Int::new_const(format!("{name}_{c}")), min: None, max: None, deg: None }))
                 .collect(),
             exprs: HashMap::new(),
         };

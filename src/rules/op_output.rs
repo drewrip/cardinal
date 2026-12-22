@@ -10,7 +10,7 @@
 //! | When | Rules |
 //! |---|---|
 //! | a count is made (`Analyzer::new_var`) | [`non_negative`](Analyzer::non_negative) |
-//! | an output is made (`Analyzer::fresh`) | [`ndv_within_rows`](Analyzer::ndv_within_rows), [`nonempty_ndv`](Analyzer::nonempty_ndv), [`boolean_ndv`](Analyzer::boolean_ndv) |
+//! | an output is made (`Analyzer::fresh`) | [`ndv_within_rows`](Analyzer::ndv_within_rows), [`nonempty_ndv`](Analyzer::nonempty_ndv), [`boolean_ndv`](Analyzer::boolean_ndv), [`degree_within_rows`](Analyzer::degree_within_rows), [`degree_from_ndv`](Analyzer::degree_from_ndv) |
 //! | a stored table is scanned ([`Analyzer::scan`]) | [`composite_key`](Analyzer::composite_key), [`referenced_size`](Analyzer::referenced_size), with reference plans ([`crate::joint`]) only |
 //! | its rule is done (`Analyzer::finish`), by its domains | [`empty_domain`](Analyzer::empty_domain), [`ndv_within_domain`](Analyzer::ndv_within_domain), [`range_within_domain`](Analyzer::range_within_domain) |
 //! | 〃, by its subset bounds | [`bounded_sum`](Analyzer::bounded_sum), [`nulls_and_values`](Analyzer::nulls_and_values) |
@@ -27,7 +27,7 @@
 //! | Relationship | Property | Pairs |
 //! |---|---|---|
 //! | same rows (projection, alias, sort, ...) | [`same`](crate::properties::same) | [`with_card`] |
-//! | subset (filter, limit, semi join, ...), [`Analyzer::subset`] | [`within`](crate::properties::within), [`fewer_duplicates`](crate::properties::fewer_duplicates) | [`with_card`] |
+//! | subset (filter, limit, semi join, ...), [`Analyzer::subset`] | [`within`](crate::properties::within), [`fewer_duplicates`](crate::properties::fewer_duplicates), [`bounded_loss`](crate::properties::bounded_loss) | [`with_card`] |
 //! | wider (inner join side, GROUP BY key, ...) | [`within`](crate::properties::within) | [`columns`] |
 //! | ranges only (padded side, MIN, MAX) | [`within`](crate::properties::within) | [`ranges`] |
 
@@ -40,7 +40,7 @@ use super::col;
 use crate::analysis::{Analyzer, OpOutput, ScanKind, int, product};
 use crate::builder::bare_kind;
 use crate::keys::Nulls;
-use crate::properties::{Pair, fewer_duplicates, within};
+use crate::properties::{Pair, bounded_loss, fewer_duplicates, within};
 
 /// For each `(j, i)` of `columns`: `o.j`'s and `l.i`'s `Min` and `Max`, if
 /// both have them in one unit. A cast of an integer to a decimal keeps the
@@ -69,27 +69,34 @@ pub fn columns<'a>(o: &'a OpOutput, l: &'a OpOutput, columns: &[(usize, usize)])
     out
 }
 
-/// `Card(o.card, l.card)`, then their [`columns`].
+/// `Card(o.card, l.card)`, then their [`columns`], then each pair's `Deg`
+/// where both have one: for rows, not only values, kept.
 pub fn with_card<'a>(o: &'a OpOutput, l: &'a OpOutput, columns: &[(usize, usize)]) -> Vec<Pair<'a>> {
     let mut out = vec![Pair::Card(&o.card, &l.card)];
     out.extend(self::columns(o, l, columns));
+    for &(j, i) in columns {
+        if let (Some(a), Some(b)) = (&o.deg[j], &l.deg[i]) {
+            out.push(Pair::Deg(a, b));
+        }
+    }
     out
 }
 
 /// [Rules on every op output](self#every-op-output), one function each, so
 /// a trace names the rule a constraint is from.
 impl Analyzer<'_> {
-    /// `subset` and `fewer duplicates`: `o ⊆ l` as rows, `columns` pairing
-    /// `o`'s with `l`'s.
+    /// `subset`, `fewer duplicates` and `degree loss`: `o ⊆ l` as rows,
+    /// `columns` pairing `o`'s with `l`'s.
     ///
-    /// - **Claim**: [`within`] and [`fewer_duplicates`] of [`with_card`]:
-    ///   `X ≤ l`, each column's `ndv` and range within, and `X − ndv ≤ l −
-    ///   ndv(l)`.
+    /// - **Claim**: [`within`], [`fewer_duplicates`] and [`bounded_loss`]
+    ///   of [`with_card`]: `X ≤ l`, each column's `ndv`, range and `deg`
+    ///   within, `X − ndv ≤ l − ndv(l)`, and `deg(l) ≤ deg + l − X`.
     #[track_caller]
     pub fn subset(&self, o: &OpOutput, l: &OpOutput, columns: &[(usize, usize)]) {
         let pairs = with_card(o, l, columns);
         self.assert_property("subset", within(&pairs));
         self.assert_property("fewer duplicates", fewer_duplicates(&pairs));
+        self.assert_property("degree loss", bounded_loss(&pairs));
     }
 
     /// `non-negative`.
@@ -113,6 +120,24 @@ impl Analyzer<'_> {
     ///   one.
     pub fn nonempty_ndv(&self, ndv: &Int, rows: &Int) {
         self.assert(rows.ge(int(1)).implies(ndv.ge(int(1))));
+    }
+
+    /// `degree within rows`.
+    ///
+    /// - **Claim**: `deg ≤ X`, and `X ≥ 1 ⇒ deg ≥ 1`: a row's value is
+    ///   shared by at least that row.
+    pub fn degree_within_rows(&self, deg: &Int, rows: &Int) {
+        self.assert(deg.le(rows));
+        self.assert(rows.ge(int(1)).implies(deg.ge(int(1))));
+    }
+
+    /// `degree from ndv`.
+    ///
+    /// - **Claim**: `deg ≤ X − ndv + 1`. A key (`ndv = X`) has `deg ≤ 1`.
+    /// - **Why**: each of the other `ndv − 1` values holds at least one row.
+    ///   Over no rows, [`Self::degree_within_rows`] gives `deg = 0`.
+    pub fn degree_from_ndv(&self, deg: &Int, ndv: &Int, rows: &Int) {
+        self.assert(deg.le(rows - ndv + int(1)));
     }
 
     /// `boolean ndv`.

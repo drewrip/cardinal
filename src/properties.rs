@@ -14,13 +14,17 @@
 //! | Relationship | Property | Pairs |
 //! |---|---|---|
 //! | same rows | [`same`] | `Card` and each column's |
-//! | subset | [`within`], [`fewer_duplicates`] | `Card` and each column's |
-//! | wider | [`within`] | each column's, no `Card` |
+//! | subset | [`within`], [`fewer_duplicates`], [`bounded_loss`] | `Card` and each column's |
+//! | wider | [`within`] | each column's, no `Card`, no `Deg` |
 //! | one class ([link](crate::link)) | [`same`] | `Card` and each column's |
-//! | SPJ subtrees, semi or anti joins, nested ([link](crate::link)) | [`within`], [`fewer_duplicates`] | `Card` and each column's |
+//! | SPJ subtrees, semi or anti joins, nested ([link](crate::link)) | [`within`], [`fewer_duplicates`], [`bounded_loss`] | `Card` and each column's |
 //! | disjoint SPJ subtrees ([link](crate::link)) | [`disjoint`] | both `Card`s, within the inputs' product |
 //! | GROUP BYs of fewer keys or rows ([link](crate::link)) | [`fewer`], [`same`], [`within`] | both `Card`s; each key column's |
 //! | a semi and an anti join of one left ([link](crate::link)) | [`split`] | the three `Card`s |
+//!
+//! A `Deg` pair holds wherever rows, not only values, are kept: `same` and
+//! `subset`. A wider relationship (an inner join's side, a GROUP BY's key)
+//! keeps values but not how many rows share one.
 
 use z3::ast::{Bool, Int};
 
@@ -37,12 +41,15 @@ pub enum Pair<'a> {
     /// unit.
     Min(&'a Int, &'a Int),
     Max(&'a Int, &'a Int),
+    /// One column's greatest degree: the most rows sharing one of its
+    /// values, NULL counting as one.
+    Deg(&'a Int, &'a Int),
 }
 
 impl<'a> Pair<'a> {
     fn terms(&self) -> (&'a Int, &'a Int) {
         match *self {
-            Pair::Card(a, b) | Pair::Ndv(a, b) | Pair::Min(a, b) | Pair::Max(a, b) => (a, b),
+            Pair::Card(a, b) | Pair::Ndv(a, b) | Pair::Min(a, b) | Pair::Max(a, b) | Pair::Deg(a, b) => (a, b),
         }
     }
 }
@@ -58,14 +65,15 @@ pub fn same(pairs: &[Pair]) -> Vec<Bool> {
         .collect()
 }
 
-/// Each of `a`'s rows or values is one of `b`'s: `Card`, `Ndv` and `Max`
-/// are `≤`, `Min` `≥`.
+/// Each of `a`'s rows or values is one of `b`'s: `Card`, `Ndv`, `Max` and
+/// `Deg` are `≤`, `Min` `≥`. A `Deg` pair needs `a`'s rows a sub-multiset of
+/// `b`'s: no value then has more rows.
 pub fn within(pairs: &[Pair]) -> Vec<Bool> {
     pairs
         .iter()
         .map(|p| match *p {
             Pair::Min(a, b) => a.ge(b),
-            Pair::Card(a, b) | Pair::Ndv(a, b) | Pair::Max(a, b) => a.le(b),
+            Pair::Card(a, b) | Pair::Ndv(a, b) | Pair::Max(a, b) | Pair::Deg(a, b) => a.le(b),
         })
         .collect()
 }
@@ -73,12 +81,9 @@ pub fn within(pairs: &[Pair]) -> Vec<Bool> {
 /// `a ⊆ b` as rows: each column has no more duplicates in `a` than in
 /// `b`, `|a| − ndv(a) ≤ |b| − ndv(b)`: `b`'s values `a` lacks are on the
 /// `|b| − |a|` rows it left out. One claim per `Ndv` pair, none without a
-/// `Card` pair; `Min` and `Max` are ignored.
+/// `Card` pair; `Min`, `Max` and `Deg` are ignored.
 pub fn fewer_duplicates(pairs: &[Pair]) -> Vec<Bool> {
-    let Some((ca, cb)) = pairs.iter().find_map(|p| match *p {
-        Pair::Card(a, b) => Some((a, b)),
-        _ => None,
-    }) else {
+    let Some((ca, cb)) = card(pairs) else {
         return vec![];
     };
     pairs
@@ -88,6 +93,31 @@ pub fn fewer_duplicates(pairs: &[Pair]) -> Vec<Bool> {
             _ => None,
         })
         .collect()
+}
+
+/// `a ⊆ b` as rows: the `|b| − |a|` rows `a` left out hold at most that
+/// many of `b`'s most common value, `deg(b) ≤ deg(a) + |b| − |a|`. One
+/// claim per `Deg` pair, none without a `Card` pair. It carries caps down,
+/// from a filter's degree to its input's.
+pub fn bounded_loss(pairs: &[Pair]) -> Vec<Bool> {
+    let Some((ca, cb)) = card(pairs) else {
+        return vec![];
+    };
+    pairs
+        .iter()
+        .filter_map(|p| match *p {
+            Pair::Deg(a, b) => Some(b.le(Int::add(&[a, cb]) - ca)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The first `Card` pair of `pairs`.
+fn card<'a>(pairs: &[Pair<'a>]) -> Option<(&'a Int, &'a Int)> {
+    pairs.iter().find_map(|p| match *p {
+        Pair::Card(a, b) => Some((a, b)),
+        _ => None,
+    })
 }
 
 /// `|a| ≤ |b|`, nothing said of values: an outer join over narrower inputs

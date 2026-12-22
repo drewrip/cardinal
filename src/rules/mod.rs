@@ -21,7 +21,9 @@
 //! - **Output**: the operator's op output. That is fresh variables (`X`, the
 //!   output cardinality; per column `ndv`, and `min` and `max` for integer,
 //!   date, timestamp and decimal columns some range or key reads, related
-//!   only between columns of one unit and scale), Z3 assertions relating
+//!   only between columns of one unit and scale; `deg` for non-float
+//!   columns some join, grouping or partition reads as a key), Z3
+//!   assertions relating
 //!   them to the inputs' (`l`, `r`), and a record of the op output, with
 //!   what is known of its rows.
 //! - **Guarantees**: every assertion holds for every execution of the
@@ -38,7 +40,9 @@
 //! # Notation
 //!
 //! `X` is the output's rows, `l` and `r` the inputs' (`l` alone for one
-//! input), `ndv(c)` a column's distinct values, NULL counting as one.
+//! input), `ndv(c)` a column's distinct values, NULL counting as one, and
+//! `deg(c)` the most rows sharing one of its values: `deg` is the ℓ∞ norm
+//! of `c`'s degree sequence, `X` its ℓ1 norm. `X = 0 ⇔ deg = 0`.
 //!
 //! # Rules
 //!
@@ -340,8 +344,8 @@ impl<'a> Analyzer<'a> {
     ///
     /// - **Claim**: each input a [`subset`](Self::subset) of the output,
     ///   with no more duplicates per column; `X
-    ///   = Σ` inputs; `ndv ≤ Σ ndv` per column; each range within the
-    ///   inputs' together.
+    ///   = Σ` inputs; `ndv ≤ Σ ndv` and `deg ≤ Σ deg` per column; each range
+    ///   within the inputs' together.
     pub fn union(&mut self, plan: &LogicalPlan, u: &Union) -> OpOutput {
         let inputs: Vec<OpOutput> = u.inputs.iter().map(|i| self.visit(i)).collect();
         let mut o = self.fresh("Union", plan);
@@ -359,6 +363,13 @@ impl<'a> Analyzer<'a> {
         for (j, v) in o.ndv.iter().enumerate() {
             let parts: Vec<&Int> = inputs.iter().map(|r| &r.ndv[j]).collect();
             self.assert(v.le(Int::add(&parts)));
+        }
+        // A value's rows are each some input's.
+        for (j, d) in o.deg.iter().enumerate() {
+            let parts: Option<Vec<&Int>> = inputs.iter().map(|r| r.deg.get(j).and_then(Option::as_ref)).collect();
+            if let (Some(d), Some(parts)) = (d, parts) {
+                self.assert(d.le(Int::add(&parts)));
+            }
         }
         // Each value is one of some input's.
         for j in 0..o.min.len() {
@@ -447,6 +458,7 @@ impl<'a> Analyzer<'a> {
                         ndv_vars: self.names_of(&s),
                         min_vars: range_names(&s.min),
                         max_vars: range_names(&s.max),
+                        deg_vars: range_names(&s.deg),
                         plan: raw.clone(),
                     });
                 }

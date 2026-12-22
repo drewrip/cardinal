@@ -155,6 +155,20 @@ async fn fewer_duplicates_are_traced() {
     assert!(t.constraints.iter().any(|c| subtracts(&c)), "{t:#?}");
 }
 
+/// A key column's degree: a filter's input holds at most the rows it left
+/// out more of a value, and so does a subset link's superset.
+#[tokio::test]
+async fn degree_loss_is_traced() {
+    let a = traced(
+        "SELECT age, count(*) FROM (SELECT age FROM users WHERE id < 18 UNION ALL SELECT age FROM users WHERE id < 18 AND age > 5) GROUP BY age",
+    )
+    .await;
+    let t = a.trace.as_ref().unwrap();
+    let filter = node_of(t, "Filter");
+    assert!(t.constraints.iter().any(|c| c.function == "degree loss" && c.node == Some(filter)), "{t:#?}");
+    assert!(t.constraints.iter().any(|c| c.function == "subset link" && c.smt.contains("_deg")), "{t:#?}");
+}
+
 #[tokio::test]
 async fn every_operators_bound_is_proven_from_its_own_subtree() {
     let a = traced_sized("SELECT * FROM users WHERE age > 30").await;

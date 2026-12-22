@@ -27,6 +27,8 @@
 //!   early, holds its node's rows: `X = rows`, or `X ≥ rows` where a
 //!   runtime filter pruned them (`pruned`). Plans that were not run, or
 //!   do not translate, are left out.
+//!   No degree is pinned: degrees get values only through the rules from
+//!   the pinned rows.
 //! - **Reduction**: each variable but the query's and the tables' that an
 //!   assertion defines by others is substituted away (Z3's `solve-eqs`),
 //!   and the assertions that then repeat are kept once. The query's
@@ -49,7 +51,7 @@ use datafusion::logical_expr::LogicalPlan;
 use z3::ast::{Ast, Bool, Int};
 use z3::{FuncDecl, Goal, Sort, Tactic};
 
-use crate::analysis::{Analyzer, Node, ranged_columns};
+use crate::analysis::{Analyzer, Node, degreed_columns, ranged_columns};
 use crate::observed::{Catalog, ObservedPlan};
 use crate::trace::{FactClaim, FactInfo, FactRef};
 use crate::Options;
@@ -83,6 +85,14 @@ pub(crate) fn translate<'p>(catalog: &Catalog, plans: &[&'p ObservedPlan]) -> Ve
 pub(crate) fn ranged(query: &LogicalPlan, plans: &[Translated], options: &Options) -> BTreeSet<String> {
     let within = reachable(&tables_of(query), options);
     plans.iter().flat_map(|t| selected(t, &within)).flat_map(ranged_columns).collect()
+}
+
+/// The columns of `plans` that get degree variables, as the query's do
+/// ([`degreed_columns`]), from the same subtrees as [`ranged`]: two
+/// operators link relates both have one, or both lack it.
+pub(crate) fn degreed(query: &LogicalPlan, plans: &[Translated], options: &Options) -> BTreeSet<String> {
+    let within = reachable(&tables_of(query), options);
+    plans.iter().flat_map(|t| selected(t, &within)).flat_map(degreed_columns).collect()
 }
 
 /// One operator of a reference plan held to the rows it was counted with.

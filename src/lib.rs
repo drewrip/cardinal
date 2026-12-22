@@ -444,6 +444,11 @@ pub struct Options {
     /// Z3's budget per check, for link's and the bounds search's.
     /// Defaults to [`Limits::default`].
     pub limits: Limits,
+    /// Give each key column (an equi-join's, a GROUP BY's, a window's
+    /// `PARTITION BY`) a variable for its greatest degree, the most rows
+    /// sharing one value, and the rules on it. Off, no column has one.
+    /// Defaults to true.
+    pub degrees: bool,
 }
 
 impl Default for Options {
@@ -453,6 +458,7 @@ impl Default for Options {
             foreign_keys: Vec::new(),
             trace: false,
             limits: Limits::default(),
+            degrees: true,
         }
     }
 }

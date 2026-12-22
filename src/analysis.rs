@@ -3,8 +3,8 @@
 //!
 //! Every operator gets an [`OpOutput`]: an integer variable for its output
 //! cardinality and, per output column, one bounding its number of distinct
-//! values (NDV, with NULL counted as one value), and for some its least and
-//! greatest value. The operator's rule ([`crate::rules`]) relates them to its
+//! values (NDV, with NULL counted as one value), for some its least and
+//! greatest value, and for some its greatest degree. The operator's rule ([`crate::rules`]) relates them to its
 //! inputs', and records its node in the [`Analyzer`]; once every plan is
 //! walked, [link](crate::link) relates operators off one path.
 
@@ -59,6 +59,11 @@ pub struct OpOutput {
     /// Per output column, the unit its `min` and `max` count in. Two
     /// columns' ends compare only in one unit.
     pub(crate) unit: Vec<Option<Unit>>,
+    /// Per output column, its greatest degree: the most rows that share one
+    /// of its values, NULL counting as one, compared as for `ndv`. For the
+    /// columns a join, a grouping or a window partition reads as a key
+    /// ([`degreed_columns`]), but not floats.
+    pub(crate) deg: Vec<Option<Int>>,
     /// What every row's values satisfy, whatever the data.
     pub(crate) facts: Facts,
     /// Bounds that also hold of any subset of the rows.
@@ -158,6 +163,9 @@ pub struct Analyzer<'a> {
     /// The names of the columns that get min and max variables
     /// ([`ranged_columns`]).
     pub(crate) ranged: BTreeSet<String>,
+    /// The names of the columns that get degree variables
+    /// ([`degreed_columns`]): none unless [`crate::Options::degrees`].
+    pub(crate) degreed: BTreeSet<String>,
     /// Whether to assert [`referenced size`](Self::referenced_size) on each
     /// scan, with reference plans ([`crate::joint`]).
     pub(crate) referenced_sizes: bool,
@@ -192,19 +200,23 @@ pub(crate) struct Node {
     /// ([`OpOutput::min`]), `op{n}_{kind}_c{j}_min` and `_max`.
     pub(crate) min_vars: Vec<Option<String>>,
     pub(crate) max_vars: Vec<Option<String>>,
+    /// The degree variable of each output column that has one
+    /// ([`OpOutput::deg`]), `op{n}_{kind}_c{j}_deg`.
+    pub(crate) deg_vars: Vec<Option<String>>,
     /// The functional dependencies the rules relied on among the output
     /// columns, for [`crate::Analysis::validate`] to check.
     pub(crate) dependencies: Vec<Dependency>,
 }
 
 /// A base scan before its pushed-down filters and fetch: its cardinality,
-/// `ndv`, min and max variables, and the scan without them.
+/// `ndv`, min, max and degree variables, and the scan without them.
 #[derive(Debug, Clone)]
 pub struct RawScan {
     pub(crate) var: String,
     pub(crate) ndv_vars: Vec<String>,
     pub(crate) min_vars: Vec<Option<String>>,
     pub(crate) max_vars: Vec<Option<String>>,
+    pub(crate) deg_vars: Vec<Option<String>>,
     pub(crate) plan: LogicalPlan,
 }
 
@@ -331,6 +343,7 @@ impl<'a> Analyzer<'a> {
             node_at: HashMap::new(),
             relied: RefCell::new(Vec::new()),
             ranged: BTreeSet::new(),
+            degreed: BTreeSet::new(),
             referenced_sizes: false,
             limits: crate::Limits::default(),
         }
@@ -339,6 +352,12 @@ impl<'a> Analyzer<'a> {
     /// Gives min and max variables to the columns of `plan` that need them.
     pub(crate) fn with_ranges(mut self, plan: &LogicalPlan) -> Self {
         self.ranged = ranged_columns(plan);
+        self
+    }
+
+    /// Gives degree variables to the columns of `plan` that need them.
+    pub(crate) fn with_degrees(mut self, plan: &LogicalPlan) -> Self {
+        self.degreed = degreed_columns(plan);
         self
     }
 
@@ -359,8 +378,9 @@ impl<'a> Analyzer<'a> {
     }
 
     /// Creates a fresh op output for `plan`: a cardinality variable
-    /// `op{n}_{kind}` and NDV variables `op{n}_{kind}_c{j}`. Asserts what
-    /// holds of any columns of any rows.
+    /// `op{n}_{kind}`, NDV variables `op{n}_{kind}_c{j}`, and range and
+    /// degree variables for the columns that get them. Asserts what holds
+    /// of any columns of any rows.
     pub(crate) fn fresh(&mut self, kind: &str, plan: &LogicalPlan) -> OpOutput {
         let base = format!("op{}_{}", self.counter, symbol(kind));
         self.counter += 1;
@@ -384,11 +404,25 @@ impl<'a> Analyzer<'a> {
             max.push(u.is_some().then(|| self.range_var(format!("{base}_c{j}_max"))));
             units.push(u);
         }
+        let deg: Vec<Option<Int>> = fields
+            .iter()
+            .enumerate()
+            .map(|(j, t)| {
+                let degreed = !t.is_floating() && self.degreed.contains(schema.field(j).name());
+                degreed.then(|| self.new_var(format!("{base}_c{j}_deg")))
+            })
+            .collect();
         for (v, t) in ndv.iter().zip(&fields) {
             self.ndv_within_rows(v, &card);
             self.nonempty_ndv(v, &card);
             if t == &DataType::Boolean {
                 self.boolean_ndv(v);
+            }
+        }
+        for (d, v) in deg.iter().zip(&ndv) {
+            if let Some(d) = d {
+                self.degree_within_rows(d, &card);
+                self.degree_from_ndv(d, v, &card);
             }
         }
         let out = OpOutput {
@@ -397,6 +431,7 @@ impl<'a> Analyzer<'a> {
             min,
             max,
             unit: units,
+            deg,
             facts: Facts::default(),
             subset_bounds: SubsetBounds::default(),
         };
@@ -503,6 +538,7 @@ impl<'a> Analyzer<'a> {
             raw_scan,
             min_vars: range_names(&out.min),
             max_vars: range_names(&out.max),
+            deg_vars: range_names(&out.deg),
             dependencies: vec![],
         });
         self.node_at.insert(address(plan), self.nodes.len() - 1);
@@ -555,7 +591,7 @@ pub(crate) fn unit(t: &DataType) -> Option<Unit> {
     })
 }
 
-/// The names of `vars`, by column.
+/// The names of `vars`, by column: range or degree variables.
 pub(crate) fn range_names(vars: &[Option<Int>]) -> Vec<Option<String>> {
     vars.iter().map(|v| v.as_ref().map(|v| v.to_string())).collect()
 }
@@ -584,6 +620,34 @@ pub(crate) fn ranged_columns(plan: &LogicalPlan) -> BTreeSet<String> {
                 }
                 Ok(TreeNodeRecursion::Continue)
             });
+        }
+        Ok(TreeNodeRecursion::Continue)
+    });
+    out
+}
+
+/// The names of the columns that `plan` reads as a key: an equi-join's,
+/// a GROUP BY's or a window's `PARTITION BY`, as columns or under an
+/// expression. Only these get degree variables: the rules that read
+/// degrees read them of keys.
+pub(crate) fn degreed_columns(plan: &LogicalPlan) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    let _ = plan.apply_with_subqueries(|p| {
+        let mut read = |e: &Expr| out.extend(e.column_refs().into_iter().map(|c| c.name.clone()));
+        match p {
+            LogicalPlan::Join(j) => j.on.iter().for_each(|(a, b)| {
+                read(a);
+                read(b);
+            }),
+            LogicalPlan::Aggregate(a) => a.group_expr.iter().for_each(&mut read),
+            LogicalPlan::Window(w) => {
+                for e in &w.window_expr {
+                    if let Expr::WindowFunction(f) = crate::rules::strip_alias(e) {
+                        f.params.partition_by.iter().for_each(&mut read);
+                    }
+                }
+            }
+            _ => {}
         }
         Ok(TreeNodeRecursion::Continue)
     });
