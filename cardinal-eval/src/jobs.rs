@@ -83,7 +83,7 @@ pub struct Planned {
 #[derive(Debug, Clone)]
 pub struct Pool {
     pub threads: usize,
-    /// One job at a time, pinned to one core.
+    /// One job at a time, on one core ([`crate::sys::pin_timing_thread`]).
     pub exclusive: bool,
     /// Start no job while the process uses more.
     pub max_memory: u64,
@@ -222,13 +222,13 @@ pub fn run_all(builders: &Builders, planned: &mut [Planned], run: &Run, pool: &P
             let (order, outcomes, next, running, finished) = (&order, &outcomes, &next, &running, &finished);
             let h = std::thread::Builder::new().name(format!("eval-{w}")).stack_size(64 << 20).spawn_scoped(s, move || {
                 if pool.exclusive {
-                    pin_to_last_core();
+                    crate::sys::pin_timing_thread();
                 }
                 loop {
                     let n = next.fetch_add(1, Ordering::SeqCst);
                     let Some(&i) = order.get(n) else { return };
                     // Memory: wait while others run and the process is over.
-                    while running.load(Ordering::SeqCst) > 0 && rss() > pool.max_memory {
+                    while running.load(Ordering::SeqCst) > 0 && crate::sys::rss() > pool.max_memory {
                         std::thread::sleep(Duration::from_millis(200));
                     }
                     running.fetch_add(1, Ordering::SeqCst);
@@ -265,7 +265,7 @@ pub fn run_all(builders: &Builders, planned: &mut [Planned], run: &Run, pool: &P
     writer.join().map_err(|_| anyhow!("the writer panicked"))??;
 
     audit(builders, planned, &outcomes, pool)?;
-    Ok(Done { outcomes, peak_rss: peak_rss() })
+    Ok(Done { outcomes, peak_rss: crate::sys::peak_rss() })
 }
 
 /// Writes each record of `p`, filled from `result`.
@@ -323,34 +323,5 @@ fn progress(done: usize, total: usize, started: Instant, job: &Job) {
         let el = started.elapsed().as_secs_f64();
         let eta = el / done as f64 * (total - done) as f64;
         eprintln!("[{done}/{total}] {:.0} s, ~{:.0} s left ({} with {} plans)", el, eta, job.target, job.plans.len());
-    }
-}
-
-/// The process's resident memory, from `/proc/self/statm`.
-pub fn rss() -> u64 {
-    let statm = std::fs::read_to_string("/proc/self/statm").unwrap_or_default();
-    let pages: u64 = statm.split_whitespace().nth(1).and_then(|p| p.parse().ok()).unwrap_or(0);
-    pages * 4096
-}
-
-/// The process's peak resident memory, from `/proc/self/status`.
-pub fn peak_rss() -> u64 {
-    let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
-    status
-        .lines()
-        .find(|l| l.starts_with("VmHWM:"))
-        .and_then(|l| l.split_whitespace().nth(1))
-        .and_then(|kb| kb.parse::<u64>().ok())
-        .map_or(0, |kb| kb * 1024)
-}
-
-/// Pins the calling thread to the machine's last core.
-fn pin_to_last_core() {
-    let n = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1);
-    // SAFETY: a zeroed cpu_set_t is a valid empty set; the call only reads it.
-    unsafe {
-        let mut set: libc::cpu_set_t = std::mem::zeroed();
-        libc::CPU_SET(n - 1, &mut set);
-        libc::sched_setaffinity(0, std::mem::size_of::<libc::cpu_set_t>(), &set);
     }
 }

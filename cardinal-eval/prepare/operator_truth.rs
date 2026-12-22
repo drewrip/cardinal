@@ -219,8 +219,7 @@ fn validate_all(bench: &Benchmark, queries: &[String], jobs: usize, timeout: u64
                     });
                     eprintln!("{q}: {:.1} s{}", start.elapsed().as_secs_f64(), r.as_ref().err().map(|e| format!(": {e:#}")).unwrap_or_default());
                     // Give freed memory back, so the guard reads what is in use.
-                    // SAFETY: malloc_trim only releases free heap memory.
-                    unsafe { libc::malloc_trim(0) };
+                    cardinal_eval::sys::trim_heap();
                     if let Ok(t) = &r {
                         std::fs::create_dir_all(cached.parent().unwrap())?;
                         std::fs::write(&cached, serde_json::to_string(t)?)?;
@@ -241,7 +240,7 @@ fn validate_all(bench: &Benchmark, queries: &[String], jobs: usize, timeout: u64
 
 /// Returns once the process uses more than `limit` bytes.
 async fn over_memory(limit: u64) {
-    while cardinal_eval::jobs::rss() <= limit {
+    while cardinal_eval::sys::rss() <= limit {
         tokio::time::sleep(std::time::Duration::from_millis(200)).await;
     }
 }

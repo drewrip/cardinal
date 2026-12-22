@@ -16,7 +16,7 @@ use crate::record::{Record, Run, host, memory_bytes, physical_cores, revision, u
 pub enum Timing {
     /// As many jobs at once as `--threads`: times are inflated.
     Contended,
-    /// One job at a time, pinned to one core.
+    /// One job at a time, on one core (macOS: on performance cores).
     Exclusive,
 }
 

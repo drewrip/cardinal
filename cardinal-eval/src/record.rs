@@ -319,34 +319,20 @@ pub fn revision() -> Value {
 
 /// The machine: CPU, cores, memory.
 pub fn host() -> Value {
-    let cpuinfo = std::fs::read_to_string("/proc/cpuinfo").unwrap_or_default();
-    let field = |name: &str| cpuinfo.lines().find(|l| l.starts_with(name)).and_then(|l| l.split(':').nth(1)).map(|v| v.trim().to_string());
-    let physical: BTreeSet<(String, String)> = cpuinfo
-        .split("\n\n")
-        .filter_map(|b| {
-            let f = |n: &str| b.lines().find(|l| l.starts_with(n)).and_then(|l| l.split(':').nth(1)).map(|v| v.trim().to_string());
-            Some((f("physical id")?, f("core id")?))
-        })
-        .collect();
     json!({
-        "cpu": field("model name"),
+        "cpu": crate::sys::cpu_model(),
         "threads": std::thread::available_parallelism().map(|n| n.get()).ok(),
-        "cores": (!physical.is_empty()).then_some(physical.len()),
+        "cores": crate::sys::cores(),
         "memory_bytes": memory_bytes(),
     })
 }
 
 /// Physical cores (not SMT siblings), or every thread if unknown.
 pub fn physical_cores() -> usize {
-    host()["cores"].as_u64().map(|n| n as usize).unwrap_or_else(|| std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1))
+    crate::sys::cores().unwrap_or_else(|| std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1))
 }
 
-/// The machine's memory, from `/proc/meminfo`.
-pub fn memory_bytes() -> Option<u64> {
-    let info = std::fs::read_to_string("/proc/meminfo").ok()?;
-    let kb: u64 = info.lines().find(|l| l.starts_with("MemTotal:"))?.split_whitespace().nth(1)?.parse().ok()?;
-    Some(kb * 1024)
-}
+pub use crate::sys::memory_bytes;
 
 #[cfg(test)]
 mod tests {
