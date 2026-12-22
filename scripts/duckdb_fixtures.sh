@@ -40,6 +40,6 @@ for f in "$root"/tests/tpch/q*.sql; do
   profile "$f" "$out/tpch/$(basename "$f" .sql).json"
   explain "$f" "$out/explain/$(basename "$f" .sql).json"
 done
-for f in "$out"/extra/*.sql; do
+for f in "$out"/extra/*.sql "$out"/subset/*.sql; do
   profile "$f" "${f%.sql}.json"
 done

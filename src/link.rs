@@ -72,11 +72,11 @@
 //! | kind | relation | premise | claims | label |
 //! |---|---|---|---|---|
 //! | any | same rows | one class | card, each column's ndv, min, max equal; count-only: card | `eq link` |
-//! | `Spj` | subset | `P1 ⇒ P2` | card, each base column's within | `subset link` |
+//! | `Spj` | subset | `P1 ⇒ P2` | card, each base column's within and its duplicates within | `subset link` |
 //! | `Spj` | disjoint | `¬(P1 ∧ P2)` | cards' sum within the inputs' product | `disjoint link` |
 //! | `Agg` | fewer keys | same input, `∅ ≠ K ⊊ K'` | card `≤`; `K`'s columns equal | `fewer link` |
 //! | `Agg` | subset input | input `⊆` (σ), `∅ ≠ σ(K) ⊆ K'` | card `≤`; `K`'s columns within | `fewer link` |
-//! | semi | subset | left `⊆` (σ), right `⊆` (ρ), `on` equal under σ, ρ | card, the left's columns within | `subset link` |
+//! | semi | subset | left `⊆` (σ), right `⊆` (ρ), `on` equal under σ, ρ | card, the left's columns within, their duplicates within | `subset link` |
 //! | anti | subset | left `⊆` (σ), right `⊇` (ρ), `on` equal under σ, ρ | as semi | `subset link` |
 //! | semi, anti | split | same left, right, `on`; anti not null-aware | `\|semi\| + \|anti\| = \|left\|` | `split link` |
 //! | `Agg` | regroup | over an `Agg` of input `I`, `∅ ≠ K` some of its keys; an `Agg` of `I` by `K` | card, `K`'s columns equal | `regroup link` |
@@ -1038,7 +1038,8 @@ fn relabeled(c: &Column, sigma: &[usize]) -> Column {
 /// The edges of `edges` whose claims no path of other remaining edges
 /// implies: a path implies an edge's claims if it maps the inputs as the
 /// edge does, and each class on it has each column the edge pairs, with
-/// min and max where the edge pairs them.
+/// min and max where the edge pairs them. Each claim chains: fewer
+/// duplicates by adding the path's inequalities.
 fn reduced(edges: &[Edge], classes: &HashMap<usize, Class>) -> Vec<Edge> {
     let mut alive = vec![true; edges.len()];
     for (i, e) in edges.iter().enumerate() {
@@ -1184,13 +1185,17 @@ fn eq_link(a: &Analyzer, x: usize, columns: &[Option<Column>], class: &Class) ->
 }
 
 /// `sub`'s rows are among `sup`'s, `sub`'s input `k` being `sup`'s
-/// `σ[k]`: `|sub| ≤ |sup|`, and each column's values within
-/// ([`properties::within`]).
+/// `σ[k]`: `|sub| ≤ |sup|`, each column's values within
+/// ([`properties::within`]) and its duplicates within
+/// ([`properties::fewer_duplicates`]).
 fn subset_link(sub: &Class, sup: &Class, sigma: &[usize]) -> Vec<Bool> {
-    let mut claims = properties::within(&[Pair::Card(&sub.card, &sup.card)]);
+    let card = Pair::Card(&sub.card, &sup.card);
+    let mut claims = properties::within(&[card]);
     for (c, q) in &sub.columns {
         let Some(p) = sup.columns.get(&sub.image(c, sigma)) else { continue };
-        claims.extend(properties::within(&column3_pairs(q, p)));
+        let pairs = column3_pairs(q, p);
+        claims.extend(properties::within(&pairs));
+        claims.extend(properties::fewer_duplicates(&[card, pairs[0]]));
     }
     claims
 }

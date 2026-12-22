@@ -23,8 +23,8 @@ impl<'a> Analyzer<'a> {
     ///     ≤ inner + l`; right: the mirror;
     ///   - full: `X ≥ l`, `X ≥ r`, `X ≤ inner + l + r`, and `≤ l + r` with a
     ///     unique key;
-    ///   - semi and anti: a [`subset`](super::op_output) of the kept side; on a
-    ///     foreign key from it, semi `X =` it and anti `X = 0`;
+    ///   - semi and anti: a [`subset`](Self::subset) of the kept side, with
+    ///     no more duplicates per column; on a foreign key from it, semi `X =` it and anti `X = 0`;
     ///   - mark: the [`same rows`](super::op_output) as the kept side.
     ///
     ///   Outer and anti joins are also stated in terms of their auxiliary
@@ -450,7 +450,7 @@ impl<'a> Analyzer<'a> {
     /// inputs'. A side no row pads [holds](super::op_output) its rows, and a
     /// preserved side (left of a left join) every value. A padded side's
     /// rows, or NULL: `ndv ≤` its own `+ 1`, values within its range. A semi
-    /// or anti join is a [`subset`](super::op_output) of the kept side, a mark
+    /// or anti join is a [`subset`](Self::subset) of the kept side, a mark
     /// join the [same rows](super::op_output), and a semi join's equi-key
     /// holds the other side's key (not floats, merged by SQL equality).
     pub fn join_sides(&self, join: &Join, o: &OpOutput, l: &OpOutput, r: &OpOutput) {
@@ -475,10 +475,10 @@ impl<'a> Analyzer<'a> {
                 self.padded(o, r, nl);
             }
             JoinType::LeftSemi | JoinType::LeftAnti => {
-                self.assert_property("subset", within(&with_card(o, l, &aligned(nl, 0))))
+                self.subset(o, l, &aligned(nl, 0))
             }
             JoinType::RightSemi | JoinType::RightAnti => {
-                self.assert_property("subset", within(&with_card(o, r, &aligned(nr, 0))))
+                self.subset(o, r, &aligned(nr, 0))
             }
             JoinType::LeftMark => self.assert_property("same rows", same(&with_card(o, l, &aligned(nl, 0)))),
             JoinType::RightMark => self.assert_property("same rows", same(&with_card(o, r, &aligned(nr, 0)))),

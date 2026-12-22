@@ -27,7 +27,7 @@
 //! | Relationship | Property | Pairs |
 //! |---|---|---|
 //! | same rows (projection, alias, sort, ...) | [`same`](crate::properties::same) | [`with_card`] |
-//! | subset (filter, limit, semi join, ...) | [`within`](crate::properties::within) | [`with_card`] |
+//! | subset (filter, limit, semi join, ...), [`Analyzer::subset`] | [`within`](crate::properties::within), [`fewer_duplicates`](crate::properties::fewer_duplicates) | [`with_card`] |
 //! | wider (inner join side, GROUP BY key, ...) | [`within`](crate::properties::within) | [`columns`] |
 //! | ranges only (padded side, MIN, MAX) | [`within`](crate::properties::within) | [`ranges`] |
 
@@ -40,7 +40,7 @@ use super::col;
 use crate::analysis::{Analyzer, OpOutput, ScanKind, int, product};
 use crate::builder::bare_kind;
 use crate::keys::Nulls;
-use crate::properties::Pair;
+use crate::properties::{Pair, fewer_duplicates, within};
 
 /// For each `(j, i)` of `columns`: `o.j`'s and `l.i`'s `Min` and `Max`, if
 /// both have them in one unit. A cast of an integer to a decimal keeps the
@@ -79,6 +79,19 @@ pub fn with_card<'a>(o: &'a OpOutput, l: &'a OpOutput, columns: &[(usize, usize)
 /// [Rules on every op output](self#every-op-output), one function each, so
 /// a trace names the rule a constraint is from.
 impl Analyzer<'_> {
+    /// `subset` and `fewer duplicates`: `o ⊆ l` as rows, `columns` pairing
+    /// `o`'s with `l`'s.
+    ///
+    /// - **Claim**: [`within`] and [`fewer_duplicates`] of [`with_card`]:
+    ///   `X ≤ l`, each column's `ndv` and range within, and `X − ndv ≤ l −
+    ///   ndv(l)`.
+    #[track_caller]
+    pub fn subset(&self, o: &OpOutput, l: &OpOutput, columns: &[(usize, usize)]) {
+        let pairs = with_card(o, l, columns);
+        self.assert_property("subset", within(&pairs));
+        self.assert_property("fewer duplicates", fewer_duplicates(&pairs));
+    }
+
     /// `non-negative`.
     ///
     /// - **Claim**: `v ≥ 0` for every row count and `ndv`, and each table's

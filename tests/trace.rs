@@ -143,6 +143,18 @@ async fn link_assertions_are_traced() {
     }
 }
 
+/// A filter's output, and a subset link's rows, have no more duplicates
+/// per column than their superset: `|a| - ndv(a) <= |b| - ndv(b)`.
+#[tokio::test]
+async fn fewer_duplicates_are_traced() {
+    let a = traced("SELECT id FROM users WHERE age < 18 UNION ALL SELECT id FROM users WHERE age < 18 AND id > 5").await;
+    let t = a.trace.as_ref().unwrap();
+    let filter = node_of(t, "Filter");
+    assert!(t.constraints.iter().any(|c| c.function == "fewer duplicates" && c.node == Some(filter)), "{t:#?}");
+    let subtracts = |c: &&cardinal::Constraint| c.function == "subset link" && c.smt.contains("(- ");
+    assert!(t.constraints.iter().any(|c| subtracts(&c)), "{t:#?}");
+}
+
 #[tokio::test]
 async fn every_operators_bound_is_proven_from_its_own_subtree() {
     let a = traced_sized("SELECT * FROM users WHERE age > 30").await;

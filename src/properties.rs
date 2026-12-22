@@ -14,10 +14,10 @@
 //! | Relationship | Property | Pairs |
 //! |---|---|---|
 //! | same rows | [`same`] | `Card` and each column's |
-//! | subset | [`within`] | `Card` and each column's |
+//! | subset | [`within`], [`fewer_duplicates`] | `Card` and each column's |
 //! | wider | [`within`] | each column's, no `Card` |
 //! | one class ([link](crate::link)) | [`same`] | `Card` and each column's |
-//! | SPJ subtrees, semi or anti joins, nested ([link](crate::link)) | [`within`] | `Card` and each column's |
+//! | SPJ subtrees, semi or anti joins, nested ([link](crate::link)) | [`within`], [`fewer_duplicates`] | `Card` and each column's |
 //! | disjoint SPJ subtrees ([link](crate::link)) | [`disjoint`] | both `Card`s, within the inputs' product |
 //! | GROUP BYs of fewer keys or rows ([link](crate::link)) | [`fewer`], [`same`], [`within`] | both `Card`s; each key column's |
 //! | a semi and an anti join of one left ([link](crate::link)) | [`split`] | the three `Card`s |
@@ -31,7 +31,7 @@ pub enum Pair<'a> {
     /// Their cardinalities: `|a|`, `|b|`.
     Card(&'a Int, &'a Int),
     /// Distinct values of some keys of `a`, and of the same keys (or more)
-    /// of `b`.
+    /// of `b`. [`fewer_duplicates`] needs the same keys on both sides.
     Ndv(&'a Int, &'a Int),
     /// Ends of the intervals holding one column's non-NULL values, in one
     /// unit.
@@ -70,14 +70,24 @@ pub fn within(pairs: &[Pair]) -> Vec<Bool> {
         .collect()
 }
 
-/// `a ⊆ b` with as many rows are the same rows: `|a| = |b| ⇒` each pair is
-/// equal.
-pub fn same_if_as_many(a: &Int, b: &Int, pairs: &[Pair]) -> Vec<Bool> {
-    if pairs.is_empty() {
+/// `a ⊆ b` as rows: each column has no more duplicates in `a` than in
+/// `b`, `|a| − ndv(a) ≤ |b| − ndv(b)`: `b`'s values `a` lacks are on the
+/// `|b| − |a|` rows it left out. One claim per `Ndv` pair, none without a
+/// `Card` pair; `Min` and `Max` are ignored.
+pub fn fewer_duplicates(pairs: &[Pair]) -> Vec<Bool> {
+    let Some((ca, cb)) = pairs.iter().find_map(|p| match *p {
+        Pair::Card(a, b) => Some((a, b)),
+        _ => None,
+    }) else {
         return vec![];
-    }
-    let equal: Vec<Bool> = pairs.iter().map(|p| p.terms().0.eq(p.terms().1)).collect();
-    vec![a.eq(b).implies(Bool::and(&equal))]
+    };
+    pairs
+        .iter()
+        .filter_map(|p| match *p {
+            Pair::Ndv(a, b) => Some(Int::sub(&[ca, a]).le(Int::sub(&[cb, b]))),
+            _ => None,
+        })
+        .collect()
 }
 
 /// `|a| ≤ |b|`, nothing said of values: an outer join over narrower inputs

@@ -91,7 +91,7 @@ use z3::ast::Int;
 use crate::analysis::{Analyzer, RawScan, OpOutput, ScanKind, inexact_filters, int, max, min, product, range_names};
 use crate::domain::{self, Dom, Facts};
 use crate::keys::Nulls;
-use crate::properties::{same, within};
+use crate::properties::same;
 use op_output::with_card;
 
 impl<'a> Analyzer<'a> {
@@ -199,15 +199,15 @@ impl<'a> Analyzer<'a> {
 
     /// `Filter`: some of the input's rows, each satisfying the predicate.
     ///
-    /// - **Claim**: a [`subset`](op_output) of the input. For `a = b`:
-    ///   `ndv(a) = ndv(b)` ([`Self::filter_ndv`]). `a < b` orders their
+    /// - **Claim**: a [`subset`](Self::subset) of the input, with no more
+    ///   duplicates per column. For `a = b`: `ndv(a) = ndv(b)` ([`Self::filter_ndv`]). `a < b` orders their
     ///   ranges ([`Self::range_pairs`]). The predicate's domains hold above.
     /// - **When**: `a = b` skips floats, whose SQL equality merges values
     ///   distinct as bits (`-0.0 = 0.0`).
     pub fn filter(&mut self, plan: &LogicalPlan, f: &Filter) -> OpOutput {
         let l = self.visit(&f.input);
         let mut o = self.fresh("Filter", plan);
-        self.assert_property("subset", within(&with_card(&o, &l, &aligned(l.ndv.len(), 0))));
+        self.subset(&o, &l, &aligned(l.ndv.len(), 0));
         self.filter_ndv(&f.predicate, &f.input, &o);
         self.range_pairs(&f.predicate, plan, &o);
         o.inherit(&l);
@@ -217,15 +217,15 @@ impl<'a> Analyzer<'a> {
 
     /// `Distinct`: one row per distinct input row.
     ///
-    /// - **Claim**: a [`subset`](op_output) of the input; `l ≥ 1 ⇒ X ≥
-    ///   1`, `X ≤ Π ndv` of the input's columns, or of the columns that
+    /// - **Claim**: a [`subset`](Self::subset) of the input, with no more
+    ///   duplicates per column; `l ≥ 1 ⇒ X ≥ 1`, `X ≤ Π ndv` of the input's columns, or of the columns that
     ///   determine the rest. Columns keep every value ([`Self::kept_values`]).
     ///   A unique input: `X = l`.
     pub fn distinct(&mut self, plan: &LogicalPlan, input: &LogicalPlan) -> OpOutput {
         let l = self.visit(input);
         let mut o = self.fresh("Distinct", plan);
         o.inherit(&l);
-        self.assert_property("subset", within(&with_card(&o, &l, &aligned(l.ndv.len(), 0))));
+        self.subset(&o, &l, &aligned(l.ndv.len(), 0));
         self.assert(l.card.ge(int(1)).implies(o.card.ge(int(1))));
         self.kept_values(plan, &o, &l);
         let all: Vec<&Int> = l.ndv.iter().collect();
@@ -283,7 +283,8 @@ impl<'a> Analyzer<'a> {
     /// `Sort`: the input's rows in order, or its first `n` with `fetch n`.
     ///
     /// - **Claim**: [`same rows`](op_output) as the input; with `fetch
-    ///   n`, a [`subset`](op_output) of it with `X = min(n, l)`.
+    ///   n`, a [`subset`](Self::subset) of it, with no more duplicates per
+    ///   column, and `X = min(n, l)`.
     pub fn sort(&mut self, plan: &LogicalPlan, s: &Sort) -> OpOutput {
         let l = self.visit(&s.input);
         let mut o = self.fresh("Sort", plan);
@@ -293,7 +294,7 @@ impl<'a> Analyzer<'a> {
             None => self.assert_property("same rows", same(&with_card(&o, &l, &columns))),
             // Top-k: exactly the first n rows.
             Some(n) => {
-                self.assert_property("subset", within(&with_card(&o, &l, &columns)));
+                self.subset(&o, &l, &columns);
                 self.assert(o.card.eq(min(&int(n as u64), &l.card)));
             }
         }
@@ -302,14 +303,15 @@ impl<'a> Analyzer<'a> {
 
     /// `Limit`: the input's rows after skipping `k`, at most `n` of them.
     ///
-    /// - **Claim**: a [`subset`](op_output) of the input. Literal skip `k`
+    /// - **Claim**: a [`subset`](Self::subset) of the input, with no more
+    ///   duplicates per column. Literal skip `k`
     ///   and fetch `n`: `X = min(n, max(l − k, 0))`; otherwise `X ≤ n` for a
     ///   literal fetch.
     pub fn limit(&mut self, plan: &LogicalPlan, lim: &Limit) -> OpOutput {
         let l = self.visit(&lim.input);
         let mut o = self.fresh("Limit", plan);
         o.inherit(&l);
-        self.assert_property("subset", within(&with_card(&o, &l, &aligned(l.ndv.len(), 0))));
+        self.subset(&o, &l, &aligned(l.ndv.len(), 0));
         let skip = match lim.get_skip_type() {
             Ok(SkipType::Literal(k)) => Some(k as u64),
             _ => None,
@@ -336,7 +338,8 @@ impl<'a> Analyzer<'a> {
 
     /// `Union` (`UNION ALL`): every input's rows.
     ///
-    /// - **Claim**: each input a [`subset`](op_output) of the output; `X
+    /// - **Claim**: each input a [`subset`](Self::subset) of the output,
+    ///   with no more duplicates per column; `X
     ///   = Σ` inputs; `ndv ≤ Σ ndv` per column; each range within the
     ///   inputs' together.
     pub fn union(&mut self, plan: &LogicalPlan, u: &Union) -> OpOutput {
@@ -351,7 +354,7 @@ impl<'a> Analyzer<'a> {
         let cards: Vec<&Int> = inputs.iter().map(|r| &r.card).collect();
         self.assert(o.card.eq(Int::add(&cards)));
         for input in &inputs {
-            self.assert_property("subset", within(&with_card(input, &o, &aligned(o.ndv.len(), 0))));
+            self.subset(input, &o, &aligned(o.ndv.len(), 0));
         }
         for (j, v) in o.ndv.iter().enumerate() {
             let parts: Vec<&Int> = inputs.iter().map(|r| &r.ndv[j]).collect();
@@ -406,8 +409,8 @@ impl<'a> Analyzer<'a> {
     ///
     /// - **Claim**: `X = |T|`, the table's variable, shared by every scan of
     ///   it. Pushed-down filters add a filter over the scan (`ScanFilter`),
-    ///   a [`subset`](op_output) of the scan's rows with the filters'
-    ///   domains, unless the provider applies them inexactly. A pushed-down
+    ///   a [`subset`](Self::subset) of the scan's rows, with no more
+    ///   duplicates per column, and the filters' domains, unless the provider applies them inexactly. A pushed-down
     ///   `fetch` bounds nothing.
     /// - **Why**: a provider must return at least `fetch` rows and may return
     ///   more; DataFusion keeps the limit above.
@@ -459,7 +462,7 @@ impl<'a> Analyzer<'a> {
         if !scan.filters.is_empty() {
             self.finish(&out, &raw);
             let mut f = self.fresh("ScanFilter", plan);
-            self.assert_property("subset", within(&with_card(&f, &out, &aligned(out.ndv.len(), 0))));
+            self.subset(&f, &out, &aligned(out.ndv.len(), 0));
             f.facts = out.facts.clone();
             // Filters applied inexactly may let through rows that fail them.
             if !inexact_filters(scan) {

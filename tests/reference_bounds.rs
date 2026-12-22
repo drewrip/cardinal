@@ -121,7 +121,7 @@ const OWN: &[(&str, Option<(u64, Option<u64>)>, (u64, Option<u64>))] = &[
     ("q01", Some((4, Some(4))), (4, Some(4))),
     ("q02", Some((0, Some(5))), (4, Some(4))),
     ("q03", Some((10, Some(10))), (10, Some(10))),
-    ("q04", Some((0, Some(582))), (5, Some(5))),
+    ("q04", Some((0, Some(52))), (5, Some(5))),
     ("q05", Some((5, None)), (5, Some(5))),
     ("q06", Some((1, Some(1))), (1, Some(1))),
     ("q07", Some((4, Some(8))), (4, Some(4))),
@@ -145,8 +145,8 @@ const OWN: &[(&str, Option<(u64, Option<u64>)>, (u64, Option<u64>))] = &[
     ("h06_nested_agg", Some((1, Some(1000))), (1, Some(1000))),
     ("h07_cte_twice", Some((0, Some(15000))), (0, Some(15000))),
     ("h10_full_join", Some((464, Some(464))), (464, Some(464))),
-    ("h11_q18_like", Some((0, Some(60175))), (67, Some(67))),
-    ("m03_exists", Some((0, Some(15000))), (13773, Some(13773))),
+    ("h11_q18_like", Some((0, Some(45242))), (67, Some(67))),
+    ("m03_exists", Some((13772, Some(15000))), (13773, Some(13773))),
     ("m05_in_sub", Some((83, Some(83))), (83, Some(83))),
     ("m06_left_join", Some((3597, Some(3597))), (3597, Some(3597))),
     ("m07_distinct", Some((403, Some(403))), (403, Some(403))),
@@ -324,4 +324,27 @@ async fn self_join_names() {
     assert_eq!(b.upper, Some(8), "{b}");
     let b = f.bounds(c, Planner::DuckDb, &[&c.plan]).await.unwrap();
     assert_eq!(b.upper, Some(c.rows()), "{b}");
+}
+
+/// A subset has no more duplicates per column: with `orders`' 1000
+/// customers and the 12 of its 15000 rows a filter drops pinned by the
+/// `subset` fixtures, the filtered rows keep at least 988 customers.
+#[tokio::test]
+async fn fewer_duplicates_lower_a_group_by() {
+    let f = fixtures().await;
+    let cases: Vec<Case> = fixtures::fixtures("subset")
+        .into_iter()
+        .map(|(name, json)| {
+            let sql = query("subset", &name);
+            let plan = cardinal::observed::from_duckdb(&f.catalog, &name, &json, Some(&sql)).unwrap();
+            Case { name, sql, plan }
+        })
+        .collect();
+    let target = cases.iter().find(|c| c.name == "early_customers").unwrap();
+    let references: Vec<&ObservedPlan> = cases.iter().filter(|c| c.name != target.name).map(|c| &c.plan).collect();
+    for p in PLANNERS {
+        let b = f.bounds(target, p, &references).await.unwrap();
+        assert_eq!((b.lower, b.upper), (988, Some(1000)), "{p:?}: {b}");
+        assert!(b.holds(target.rows()));
+    }
 }
