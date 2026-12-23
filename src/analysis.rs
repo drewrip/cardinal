@@ -37,6 +37,15 @@ pub(crate) enum ScanKind {
     NonBase,
 }
 
+/// A stored table's column, as its first scan has it.
+#[derive(Clone)]
+pub(crate) struct TableColumn {
+    pub(crate) ndv: Int,
+    pub(crate) min: Option<Int>,
+    pub(crate) max: Option<Int>,
+    pub(crate) deg: Option<Int>,
+}
+
 pub(crate) struct TableVar {
     pub(crate) display: String,
     pub(crate) symbol: String,
@@ -171,6 +180,9 @@ pub struct Analyzer<'a> {
     pub(crate) degree_products: bool,
     /// How many of those were asserted.
     pub(crate) products: std::cell::Cell<usize>,
+    /// The quantities of each stored table's columns, by table key and
+    /// column name: the first scan's ([`Self::same_table`]).
+    pub(crate) table_columns: HashMap<(String, String), TableColumn>,
     /// Whether to assert [`referenced size`](Self::referenced_size) on each
     /// scan, with reference plans ([`crate::joint`]).
     pub(crate) referenced_sizes: bool,
@@ -351,6 +363,7 @@ impl<'a> Analyzer<'a> {
             degreed: BTreeSet::new(),
             degree_products: true,
             products: std::cell::Cell::new(0),
+            table_columns: HashMap::new(),
             referenced_sizes: false,
             limits: crate::Limits::default(),
         }

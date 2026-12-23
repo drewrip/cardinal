@@ -16,7 +16,7 @@
 
 mod common;
 
-use cardinal::Analysis;
+use cardinal::{Analysis, Options};
 use common::{Rng, check_bounds, shop_datasets};
 use datafusion::prelude::SessionContext;
 
@@ -362,6 +362,8 @@ async fn check_mode(
         let Ok(query) = Analysis::sql(ctx, sql).await else {
             return None;
         };
+        // Degrees are off by default: check their rules too.
+        let query = query.options(Options { degrees: true, ..Default::default() });
         let Ok(a) = query.clone().build() else {
             return None;
         };

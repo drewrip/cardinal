@@ -24,7 +24,8 @@ impl<'a> Analyzer<'a> {
     ///   - full: `X ≥ l`, `X ≥ r`, `X ≤ inner + l + r`, and `≤ l + r` with a
     ///     unique key;
     ///   - semi and anti: a [`subset`](Self::subset) of the kept side, with
-    ///     no more duplicates per column; on a foreign key from it, semi `X =` it and anti `X = 0`;
+    ///     no more duplicates per column, kept by its keys' values alone
+    ///     ([`Self::value_split`]); on a foreign key from it, semi `X =` it and anti `X = 0`;
     ///   - mark: the [`same rows`](super::op_output) as the kept side.
     ///
     ///   Outer and anti joins are also stated in terms of their auxiliary
@@ -130,6 +131,14 @@ impl<'a> Analyzer<'a> {
             | JoinType::RightAnti
             | JoinType::LeftMark
             | JoinType::RightMark => {}
+        }
+        // A semi or anti join keeps a row by its keys' values alone.
+        if join.filter.is_none() {
+            match join.join_type {
+                JoinType::LeftSemi | JoinType::LeftAnti => self.value_split(&join.left, &lk, &o, &l),
+                JoinType::RightSemi | JoinType::RightAnti => self.value_split(&join.right, &rk, &o, &r),
+                _ => {}
+            }
         }
         let (i, ml, mr) = self.join_parts(join, &o, &l, &r, &inner, keys);
         let i = match join.join_type {

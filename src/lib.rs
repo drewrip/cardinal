@@ -450,7 +450,9 @@ pub struct Options {
     /// Give each key column (an equi-join's, a GROUP BY's, a window's
     /// `PARTITION BY`) a variable for its greatest degree, the most rows
     /// sharing one value, and the rules on it. Off, no column has one.
-    /// Defaults to true.
+    /// They tighten joins where reference plans witness a key's degree
+    /// (`HAVING count(*) > k`, composite keys), and slow the solver
+    /// elsewhere. Defaults to false.
     pub degrees: bool,
     /// With [`Options::degrees`], also assert the claims that multiply a
     /// degree by a row count (a join's matched pairs, `i ≤ l · deg_r`):
@@ -466,7 +468,7 @@ impl Default for Options {
             foreign_keys: Vec::new(),
             trace: false,
             limits: Limits::default(),
-            degrees: true,
+            degrees: false,
             degree_products: true,
         }
     }

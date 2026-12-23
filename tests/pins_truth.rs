@@ -341,7 +341,7 @@ async fn truth(engine: Engine) {
     // Each query bounded with its own profiles and the next queries'.
     let ctx = context();
     let (mut analyzed, mut pinned) = (0, 0);
-    let options = Options { foreign_keys: foreign_keys(), ..Default::default() };
+    let options = Options { foreign_keys: foreign_keys(), degrees: true, ..Default::default() };
     for (i, (name, sql)) in queries.iter().enumerate() {
         let names: Vec<&str> = queries[i..].iter().take(next + 1).map(|(n, _)| n.as_str()).collect();
         let references: Vec<&ObservedPlan> = plans.iter().filter(|(n, ..)| names.contains(&n.as_str())).map(|(.., p)| p).collect();

@@ -159,10 +159,9 @@ async fn fewer_duplicates_are_traced() {
 /// out more of a value, and so does a subset link's superset.
 #[tokio::test]
 async fn degree_loss_is_traced() {
-    let a = traced(
-        "SELECT age, count(*) FROM (SELECT age FROM users WHERE id < 18 UNION ALL SELECT age FROM users WHERE id < 18 AND age > 5) GROUP BY age",
-    )
-    .await;
+    let sql = "SELECT age, count(*) FROM (SELECT age FROM users WHERE id < 18 UNION ALL SELECT age FROM users WHERE id < 18 AND age > 5) GROUP BY age";
+    let options = Options { trace: true, degrees: true, ..Default::default() };
+    let a = Analysis::sql(&shop().await, sql).await.unwrap().options(options).build().unwrap();
     let t = a.trace.as_ref().unwrap();
     let filter = node_of(t, "Filter");
     assert!(t.constraints.iter().any(|c| c.function == "degree loss" && c.node == Some(filter)), "{t:#?}");
@@ -176,7 +175,7 @@ async fn degree_loss_is_traced() {
 async fn degree_evidence_is_traced() {
     let ctx = shop().await;
     ctx.sql("CREATE TABLE items (o BIGINT, n BIGINT, PRIMARY KEY (o, n))").await.unwrap();
-    let options = Options { trace: true, ..Default::default() };
+    let options = Options { trace: true, degrees: true, ..Default::default() };
     let functions = |sql: &'static str| {
         let ctx = ctx.clone();
         let options = options.clone();

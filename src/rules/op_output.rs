@@ -11,7 +11,7 @@
 //! |---|---|
 //! | a count is made (`Analyzer::new_var`) | [`non_negative`](Analyzer::non_negative) |
 //! | an output is made (`Analyzer::fresh`) | [`ndv_within_rows`](Analyzer::ndv_within_rows), [`nonempty_ndv`](Analyzer::nonempty_ndv), [`boolean_ndv`](Analyzer::boolean_ndv), [`degree_within_rows`](Analyzer::degree_within_rows), [`degree_from_ndv`](Analyzer::degree_from_ndv) |
-//! | a stored table is scanned ([`Analyzer::scan`]) | [`composite_key`](Analyzer::composite_key) and its [`key_extension`](Analyzer::key_extension), [`referenced_size`](Analyzer::referenced_size), with reference plans ([`crate::joint`]) only |
+//! | a stored table is scanned ([`Analyzer::scan`]) | [`same_table`](Analyzer::same_table), [`composite_key`](Analyzer::composite_key) and its [`key_extension`](Analyzer::key_extension), [`referenced_size`](Analyzer::referenced_size), with reference plans ([`crate::joint`]) only |
 //! | its rule is done (`Analyzer::finish`), by its domains | [`empty_domain`](Analyzer::empty_domain), [`ndv_within_domain`](Analyzer::ndv_within_domain), [`range_within_domain`](Analyzer::range_within_domain) |
 //! | 〃, by its subset bounds | [`bounded_sum`](Analyzer::bounded_sum), [`nulls_and_values`](Analyzer::nulls_and_values) |
 //! | 〃, by its keys | [`key_ndv`](Analyzer::key_ndv), `unique_columns`, [`key_extension`](Analyzer::key_extension) |

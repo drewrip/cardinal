@@ -19,7 +19,7 @@ use z3::ast::Int;
 use z3::{SatResult, Solver};
 
 fn options() -> Options {
-    Options { foreign_keys: foreign_keys(), ..Default::default() }
+    Options { foreign_keys: foreign_keys(), degrees: true, ..Default::default() }
 }
 
 /// The probes of `deg` whose names start with `prefix`.

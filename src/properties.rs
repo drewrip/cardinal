@@ -21,6 +21,7 @@
 //! | disjoint SPJ subtrees ([link](crate::link)) | [`disjoint`] | both `Card`s, within the inputs' product |
 //! | GROUP BYs of fewer keys or rows ([link](crate::link)) | [`fewer`], [`same`], [`within`] | both `Card`s; each key column's |
 //! | a semi and an anti join of one left ([link](crate::link)) | [`split`] | the three `Card`s |
+//! | subset kept by one column's values (a filter on it, a semi or anti join on it) | [`value_split`] | both `Card`s, the column's `Ndv` and `Deg` |
 //!
 //! A `Deg` pair holds wherever rows, not only values, are kept: `same` and
 //! `subset`. A wider relationship (an inner join's side, a GROUP BY's key)
@@ -110,6 +111,20 @@ pub fn bounded_loss(pairs: &[Pair]) -> Vec<Bool> {
             _ => None,
         })
         .collect()
+}
+
+/// `a ⊆ b` as rows, and each of a column's values has all its rows of `b`
+/// in `a` or none (a filter on the column alone): the heaviest value lies
+/// in one part. `deg(b) ≤ deg(a)`, or it lies in the `|b| − |a|` rows left
+/// out, among their `ndv(b) − ndv(a)` values, each with a row: `deg(b) ≤
+/// |b| − |a| − (ndv(b) − ndv(a)) + 1`. Rows left out hold a value `a`
+/// lacks: `|b| > |a| ⇒ ndv(b) ≥ ndv(a) + 1`.
+pub fn value_split(a: &Int, b: &Int, ndv_a: &Int, ndv_b: &Int, deg_a: &Int, deg_b: &Int) -> Vec<Bool> {
+    let rest = Int::sub(&[b, a]) - Int::sub(&[ndv_b, ndv_a]) + Int::from_u64(1);
+    vec![
+        Bool::or(&[deg_b.le(deg_a), deg_b.le(&rest)]),
+        b.gt(a).implies(ndv_b.ge(ndv_a + Int::from_u64(1))),
+    ]
 }
 
 /// The first `Card` pair of `pairs`.

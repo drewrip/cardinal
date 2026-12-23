@@ -92,10 +92,10 @@ use datafusion::logical_expr::utils::split_conjunction;
 use datafusion::logical_expr::{BinaryExpr, Cast, Expr, ExprSchemable, Operator, TryCast};
 use z3::ast::{Bool, Int};
 
-use crate::analysis::{Analyzer, RawScan, OpOutput, ScanKind, inexact_filters, int, max, min, product, range_names};
+use crate::analysis::{Analyzer, TableColumn, RawScan, OpOutput, ScanKind, inexact_filters, int, max, min, product, range_names};
 use crate::domain::{self, Dom, Facts};
 use crate::keys::Nulls;
-use crate::properties::same;
+use crate::properties::{Pair, same};
 use op_output::with_card;
 
 impl<'a> Analyzer<'a> {
@@ -208,7 +208,9 @@ impl<'a> Analyzer<'a> {
     /// - **Claim**: a [`subset`](Self::subset) of the input, with no more
     ///   duplicates per column. For `a = b`: `ndv(a) = ndv(b)` ([`Self::filter_ndv`]). `a < b` orders their
     ///   ranges ([`Self::range_pairs`]). The predicate's domains hold above.
-    ///   No row passing `c > k` caps `c` ([`Self::empty_filter`]).
+    ///   No row passing `c > k` caps `c` ([`Self::empty_filter`]). A
+    ///   predicate on one column's values keeps all of a value's rows or
+    ///   none ([`Self::value_split`]).
     /// - **When**: `a = b` skips floats, whose SQL equality merges values
     ///   distinct as bits (`-0.0 = 0.0`).
     pub fn filter(&mut self, plan: &LogicalPlan, f: &Filter) -> OpOutput {
@@ -218,6 +220,7 @@ impl<'a> Analyzer<'a> {
         self.filter_ndv(&f.predicate, &f.input, &o);
         self.range_pairs(&f.predicate, plan, &o);
         self.empty_filter(&f.predicate, &f.input, &o, &l);
+        self.value_split(&f.input, &[&f.predicate], &o, &l);
         o.inherit(&l);
         o.facts.assume(&f.predicate, plan.schema());
         o
@@ -423,7 +426,7 @@ impl<'a> Analyzer<'a> {
     /// drop. Also returns the raw scan, as [`Self::visit_node`] does.
     ///
     /// - **Claim**: `X = |T|`, the table's variable, shared by every scan of
-    ///   it. Pushed-down filters add a filter over the scan (`ScanFilter`),
+    ///   it, as are its columns' quantities ([`Self::same_table`]). Pushed-down filters add a filter over the scan (`ScanFilter`),
     ///   a [`subset`](Self::subset) of the scan's rows, with no more
     ///   duplicates per column, and the filters' domains, unless the provider applies them inexactly. A pushed-down
     ///   `fetch` bounds nothing.
@@ -449,6 +452,7 @@ impl<'a> Analyzer<'a> {
                         s.facts.add(&field_col(schema, j), Dom::non_null(), schema);
                     }
                 }
+                self.same_table(&key, plan, &s);
                 self.composite_key(scan, &s);
                 if self.referenced_sizes {
                     self.referenced_tables(scan);
@@ -489,6 +493,8 @@ impl<'a> Analyzer<'a> {
                 if let [filter] = &scan.filters[..] {
                     self.empty_filter(filter, plan, &f, &out);
                 }
+                let filters: Vec<&Expr> = scan.filters.iter().collect();
+                self.value_split(&raw, &filters, &f, &out);
             }
             out = f;
         }
@@ -589,6 +595,67 @@ impl<'a> Analyzer<'a> {
             claims.push(empty.implies(hi.le(Int::from_i64(to))));
         }
         self.assert_property("empty filter", claims);
+    }
+
+    /// `same table`: `s`, an unfiltered scan of the stored table `key` by
+    /// `plan`, has its rows.
+    ///
+    /// - **Claim**: each column's `ndv`, `min`, `max` and `deg` equal those
+    ///   of the table's first scan with the column ([`same`]). Rows are
+    ///   already equal by the table's size.
+    /// - **Why**: link relates plan nodes, and the scan before a filter is
+    ///   pushed down into it (a raw scan) is none: without this, what rules
+    ///   say of a raw scan's columns reaches no other scan.
+    pub fn same_table(&mut self, key: &str, plan: &LogicalPlan, s: &OpOutput) {
+        let mut claims = vec![];
+        for (j, f) in plan.schema().fields().iter().enumerate() {
+            let mine = TableColumn { ndv: s.ndv[j].clone(), min: s.min[j].clone(), max: s.max[j].clone(), deg: s.deg[j].clone() };
+            let k = (key.to_string(), f.name().clone());
+            let Some(entry) = self.table_columns.get_mut(&k) else {
+                self.table_columns.insert(k, mine);
+                continue;
+            };
+            let mut pairs = vec![Pair::Ndv(&mine.ndv, &entry.ndv)];
+            for (a, b, pair) in [
+                (&mine.min, &entry.min, Pair::Min as fn(_, _) -> _),
+                (&mine.max, &entry.max, Pair::Max),
+                (&mine.deg, &entry.deg, Pair::Deg),
+            ] {
+                if let (Some(a), Some(b)) = (a, b) {
+                    pairs.push(pair(a, b));
+                }
+            }
+            claims.extend(same(&pairs));
+            // A later scan may have what the first lacked.
+            for (theirs, ours) in [(&mut entry.min, &mine.min), (&mut entry.max, &mine.max), (&mut entry.deg, &mine.deg)] {
+                if theirs.is_none() {
+                    *theirs = ours.clone();
+                }
+            }
+        }
+        self.assert_property("same table", claims);
+    }
+
+    /// `value split`: `o` keeps the rows of `input` (`l`) by what `reads`
+    /// says of each, its columns `input`'s.
+    ///
+    /// - **Claim**: [`value_split`](crate::properties::value_split) of each
+    ///   column `c` with a degree that determines every column `reads`
+    ///   reads: the heaviest value of `c` is all kept or all left out.
+    /// - **When**: `reads` are deterministic, and read only `c` or columns
+    ///   `c` determines ([`Self::fd_closure`]).
+    /// - **Why**: rows agreeing on `c` agree on what `reads` reads, so all
+    ///   are kept or none.
+    pub fn value_split(&self, input: &LogicalPlan, reads: &[&Expr], o: &OpOutput, l: &OpOutput) {
+        let mut claims = vec![];
+        for (i, deg_l) in l.deg.iter().enumerate() {
+            let (Some(deg_l), Some(Some(deg_o))) = (deg_l, o.deg.get(i)) else { continue };
+            let closure = self.fd_closure(input, &[i]);
+            if reads.iter().all(|e| determined(e, input, &closure)) {
+                claims.extend(crate::properties::value_split(&o.card, &l.card, &o.ndv[i], &l.ndv[i], deg_o, deg_l));
+            }
+        }
+        self.assert_property("value split", claims);
     }
 
     /// `Subquery`, `SubqueryAlias` and `Repartition`: the input's rows, whose
