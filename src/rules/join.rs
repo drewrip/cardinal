@@ -150,6 +150,8 @@ impl<'a> Analyzer<'a> {
         if let Some(i) = &i {
             self.join_degrees(join, i, &l, &r, ml.as_ref(), mr.as_ref(), keys);
         }
+        self.join_degree_products(join, &o, &l, &r, ml.as_ref(), mr.as_ref());
+        self.self_join(join, &o, &l);
         self.join_overlap(join, &o, &l, &r);
         self.join_sides(join, &o, &l, &r);
         self.join_ndv_kept(join, &o, &l, &r, keys);
@@ -369,10 +371,8 @@ impl<'a> Analyzer<'a> {
     ///   Without a declared key, a degree witnesses one: `deg_r(b) ≤ 1 ⇒`
     ///   the left side's claim, for each equi-pair, and the mirror.
     /// - **Not here**: a full join, whose padded rows add NULLs to the
-    ///   preserved side's columns. Rows matching more than once multiply a
-    ///   value's rows by the other side's: `deg_o(c) ≤ deg_l(c) · deg_r(b)`
-    ///   holds, and could be asserted, but multiplies unknowns, so it is
-    ///   left out.
+    ///   preserved side's columns; rows matching more than once
+    ///   ([`Self::join_degree_products`]).
     pub fn join_degree(&self, join: &Join, o: &OpOutput, l: &OpOutput, r: &OpOutput, keys: JoinKeys) {
         let JoinKeys { right_unique: ru, left_unique: lu, fk_left: fl, fk_right: fr } = keys;
         let nl = l.ndv.len();
@@ -428,6 +428,106 @@ impl<'a> Analyzer<'a> {
             _ => {}
         }
         self.assert_property("join degree", claims);
+    }
+
+    /// `join degree`, the general case, part of [`Self::join`]: a row
+    /// matching `k` rows of the other side appears `k` times, or once
+    /// padded. With `f` a bound on a row's matches, the other side's key
+    /// degree `deg(b)` for each equi-pair (its rows without one), `m_l`,
+    /// `m_r` the rows with a partner ([`Self::join_parts`]):
+    ///
+    /// - **Claim**: for a left column `c` (and the mirror):
+    ///   - inner: `deg_o(c) ≤ deg_l(c) · f`; a cross join `= deg_l(c) · r`;
+    ///   - left: `deg_o(c) ≤ deg_l(c) · max(1, f)`; right, its padded side:
+    ///     `deg_o(c) ≤ deg_l(c) · f + (r − m_r)`, NULL on each row padded;
+    ///   - full: `deg_o(c) ≤ deg_l(c) · max(1, f) + (r − m_r)`.
+    /// - **When**: [`crate::Options::degree_products`]: each multiplies
+    ///   unknowns, and is counted.
+    pub fn join_degree_products(&self, join: &Join, o: &OpOutput, l: &OpOutput, r: &OpOutput, ml: Option<&Int>, mr: Option<&Int>) {
+        if !self.degree_products {
+            return;
+        }
+        let nl = l.ndv.len();
+        let pairs: Vec<(usize, usize)> = join.on.iter().filter_map(|(a, b)| exact_pair(join, a, b)).collect();
+        let cross = join.on.is_empty() && join.filter.is_none();
+        // Bounds on a row's matches: each pair's other key degree, or the
+        // other side's rows if the join is on no equi-pair.
+        let factors = |other: &OpOutput, keys: Vec<usize>| -> Vec<Int> {
+            match join.on.is_empty() {
+                true => vec![other.card.clone()],
+                false => keys.into_iter().filter_map(|k| other.deg[k].clone()).collect(),
+            }
+        };
+        let (left_keys, right_keys): (Vec<usize>, Vec<usize>) = pairs.iter().copied().unzip();
+        let (for_left, for_right) = (factors(r, right_keys), factors(l, left_keys));
+        let at_least_one = |f: &Int| f.ge(int(1)).ite(f, &int(1));
+        let padding = |side: &Int, m: Option<&Int>| match m {
+            Some(m) => Int::sub(&[side, m]),
+            None => side.clone(),
+        };
+        let mut claims = vec![];
+        // `side`'s columns, from `at` on: each row repeated at most `f`
+        // times (`max(1, f)` if `preserved`), plus `pad` NULL rows.
+        let mut repeat = |side: &OpOutput, at: usize, fs: &[Int], preserved: bool, pad: Option<Int>| {
+            for (i, d) in side.deg.iter().enumerate() {
+                let (Some(d), Some(od)) = (d, &o.deg[at + i]) else { continue };
+                for f in fs {
+                    let f = if preserved { at_least_one(f) } else { f.clone() };
+                    let mut bound = Int::mul(&[d, &f]);
+                    if let Some(p) = &pad {
+                        bound = bound + p;
+                    }
+                    claims.push(if cross && pad.is_none() && !preserved { od.eq(&bound) } else { od.le(&bound) });
+                }
+            }
+        };
+        match join.join_type {
+            JoinType::Inner => {
+                repeat(l, 0, &for_left, false, None);
+                repeat(r, nl, &for_right, false, None);
+            }
+            JoinType::Left => {
+                repeat(l, 0, &for_left, true, None);
+                repeat(r, nl, &for_right, false, Some(padding(&l.card, ml)));
+            }
+            JoinType::Right => {
+                repeat(l, 0, &for_left, false, Some(padding(&r.card, mr)));
+                repeat(r, nl, &for_right, true, None);
+            }
+            JoinType::Full => {
+                repeat(l, 0, &for_left, true, Some(padding(&r.card, mr)));
+                repeat(r, nl, &for_right, true, Some(padding(&l.card, ml)));
+            }
+            _ => return,
+        }
+        self.products.set(self.products.get() + claims.len());
+        self.assert_property("join degree", claims);
+    }
+
+    /// `self join`, part of [`Self::join`]: an inner join of a stored
+    /// table's every row with its every row, on one column `a` of it.
+    ///
+    /// - **Claim**: `X ≥ deg_l(a)² + l − deg_l(a)`.
+    /// - **When**: one equi-pair, no filter, both sides every row of the
+    ///   table (`every_row`) with `a` the same column, never NULL
+    ///   or NULLs matching; [`crate::Options::degree_products`]. Counted.
+    /// - **Why**: each value with `d` rows makes `d²` pairs, `X = Σ d²`:
+    ///   the heaviest its `deg²`, each other row at least one.
+    pub fn self_join(&self, join: &Join, o: &OpOutput, l: &OpOutput) {
+        if !self.degree_products || join.join_type != JoinType::Inner || join.filter.is_some() {
+            return;
+        }
+        let [(a, b)] = &join.on[..] else { return };
+        let Some((ia, _)) = exact_pair(join, a, b) else { return };
+        let (Some(ca), Some(cb)) = (key_column(&join.left, a), key_column(&join.right, b)) else { return };
+        let (Some(x), Some(y)) = (self.every_row(&join.left, &ca), self.every_row(&join.right, &cb)) else { return };
+        let never_null = l.facts.dom(&col(&join.left, ia), join.left.schema()).never_null();
+        if x != y || !(never_null || join.null_equality == NullEquality::NullEqualsNull) {
+            return;
+        }
+        let Some(d) = &l.deg[ia] else { return };
+        self.products.set(self.products.get() + 1);
+        self.assert_property("self join", vec![o.card.ge(Int::mul(&[d, d]) + &l.card - d)]);
     }
 
     /// The table whose referenced key holds every non-NULL value of `side`'s

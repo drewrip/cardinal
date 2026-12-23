@@ -98,8 +98,8 @@ async fn having_probes_pin_a_degree() {
     }
 }
 
-/// The TPC-H tables, empty, as [`context`] makes them, with their primary
-/// keys declared, their columns NOT NULL.
+/// The TPC-H tables, empty, as [`context`] makes them, with TPC-H's
+/// declared schema: their primary keys, and every column NOT NULL.
 async fn keyed_context() -> SessionContext {
     let keys: &[(&str, &[&str])] = &[
         ("region", &["r_regionkey"]),
@@ -124,7 +124,7 @@ async fn keyed_context() -> SessionContext {
     for (table, columns) in tables {
         let (_, key) = keys.iter().find(|(t, _)| *t == table).unwrap();
         let fields: Vec<Field> =
-            columns.iter().map(|(c, t)| Field::new(c, fixtures::arrow_type(t), !key.contains(&c.as_str()))).collect();
+            columns.iter().map(|(c, t)| Field::new(c, fixtures::arrow_type(t), false)).collect();
         let positions = key.iter().map(|k| columns.iter().position(|(c, _)| c == k).unwrap()).collect();
         let constraints = Constraints::new_unverified(vec![Constraint::PrimaryKey(positions)]);
         let mem = MemTable::try_new(Arc::new(Schema::new(fields)), vec![vec![]]).unwrap().with_constraints(constraints);
@@ -144,6 +144,9 @@ const JOINS: &[(&str, u64)] = &[
     ("join_lineitem_partsupp", 33_964),
     // Selective orders and a join: lineitem's degree through it.
     ("join_through_join", 112),
+    // Few parts and a join on a non-key: 19 parts · 51 lineitems · 4
+    // suppliers, through it.
+    ("join_through_fanout", 3_876),
 ];
 
 /// Each join, with every probe and input as reference plans, but not its
@@ -183,3 +186,26 @@ async fn degrees_bound_joins() {
     }
 }
 
+
+/// `customer ⋈ customer` on `c_nationkey` counts `Σ d² = 91,544` pairs over
+/// 1,500 rows, so `deg² + 1,500 − deg ≤ 91,544`: `deg ≤ 300`. With it and
+/// no count probe on `c_nationkey`, one nation's customers are at most
+/// 300. Only with the schema's NOT NULL: a NULL group matches nothing.
+#[tokio::test]
+async fn a_self_join_caps_a_degree() {
+    let all = plans("deg").await;
+    let references: Vec<&ObservedPlan> =
+        all.iter().filter(|p| !p.name.starts_with("join_") && !p.name.starts_with("nationkey")).collect();
+    let sql = fixtures::query("deg", "join_nation_customers");
+    for keyed in [false, true] {
+        let ctx = if keyed { keyed_context().await } else { context() };
+        let options = Options { foreign_keys: if keyed { foreign_keys() } else { vec![] }, degrees: true, ..Default::default() };
+        let a = Analysis::sql(&ctx, &sql).await.unwrap().options(options).with_plans(references.iter().copied()).build().unwrap();
+        let b = a.bounds().unwrap();
+        println!("nation and customers by a self-join (keys: {keyed}): {b:?}");
+        assert!(b.holds(69));
+        if keyed {
+            assert!(b.upper.is_some_and(|u| u <= 300), "{b:?}");
+        }
+    }
+}

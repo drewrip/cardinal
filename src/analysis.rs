@@ -266,7 +266,7 @@ pub(crate) fn inexact_filters(scan: &TableScan) -> bool {
 }
 
 /// How long Z3 may spend on one check before answering unknown.
-pub(crate) const SOLVER_TIMEOUT_MS: u32 = 10_000;
+pub(crate) const SOLVER_TIMEOUT_MS: u32 = 60_000;
 
 pub(crate) fn new_solver() -> Solver {
     solver_with_timeout(SOLVER_TIMEOUT_MS)
@@ -443,6 +443,7 @@ impl<'a> Analyzer<'a> {
             if let Some(d) = d {
                 self.degree_within_rows(d, &card);
                 self.degree_from_ndv(d, v, &card);
+                self.degree_pigeonhole(d, v, &card);
             }
         }
         let out = OpOutput {

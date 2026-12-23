@@ -180,7 +180,10 @@ impl<'a> Analyzer<'a> {
         for (j, e) in p.expr.iter().enumerate() {
             match column_index(&p.input, e) {
                 Some(i) => columns.push((j, i)),
-                None => self.expr_ndv(&o.ndv[j], e, &p.input, &l),
+                None => {
+                    self.expr_ndv(&o.ndv[j], e, &p.input, &l);
+                    self.computed_degree(&o, j, e, &p.input, &l);
+                }
             }
         }
         self.assert_property("same rows", same(&with_card(&o, &l, &columns)));
@@ -231,7 +234,8 @@ impl<'a> Analyzer<'a> {
     /// - **Claim**: a [`subset`](Self::subset) of the input, with no more
     ///   duplicates per column; `l ≥ 1 ⇒ X ≥ 1`, `X ≤ Π ndv` of the input's columns, or of the columns that
     ///   determine the rest. Columns keep every value ([`Self::kept_values`]).
-    ///   A unique input: `X = l`.
+    ///   A unique input: `X = l`. Its rows are distinct
+    ///   ([`Self::key_extension`]).
     pub fn distinct(&mut self, plan: &LogicalPlan, input: &LogicalPlan) -> OpOutput {
         let l = self.visit(input);
         let mut o = self.fresh("Distinct", plan);
@@ -258,6 +262,9 @@ impl<'a> Analyzer<'a> {
         if self.covers_key(input, &cols, Nulls::Equal) {
             self.assert(o.card.eq(&l.card));
         }
+        // Its rows are distinct.
+        let every: Vec<usize> = (0..o.ndv.len()).collect();
+        self.key_extension(&o, &every, &sizes);
         o
     }
 
@@ -643,7 +650,7 @@ impl<'a> Analyzer<'a> {
     ///   column `c` with a degree that determines every column `reads`
     ///   reads: the heaviest value of `c` is all kept or all left out.
     /// - **When**: `reads` are deterministic, and read only `c` or columns
-    ///   `c` determines ([`Self::fd_closure`]).
+    ///   `c` determines (`fd_closure`).
     /// - **Why**: rows agreeing on `c` agree on what `reads` reads, so all
     ///   are kept or none.
     pub fn value_split(&self, input: &LogicalPlan, reads: &[&Expr], o: &OpOutput, l: &OpOutput) {
@@ -676,6 +683,24 @@ impl<'a> Analyzer<'a> {
         o
     }
 
+    /// `computed degree`: output column `j` of `o` computes `e` over the
+    /// rows of `input` (`l`), the same rows.
+    ///
+    /// - **Claim**: `deg(j) ≥ deg_l(c)`, for `e` deterministic and reading
+    ///   one column `c`.
+    /// - **Why**: rows sharing `c`'s value share `e`'s.
+    pub fn computed_degree(&self, o: &OpOutput, j: usize, e: &Expr, input: &LogicalPlan, l: &OpOutput) {
+        let Some(d) = &o.deg[j] else { return };
+        let refs = e.column_refs();
+        if opaque(e) || refs.len() != 1 {
+            return;
+        }
+        let Some(i) = refs.iter().next().and_then(|c| input.schema().index_of_column(c).ok()) else { return };
+        if let Some(di) = &l.deg[i] {
+            self.assert_property("computed degree", vec![d.ge(di)]);
+        }
+    }
+
     /// `o` keeps every value of `l`'s columns: `ndv ≥` its input's. Not for
     /// floats: deduplicating by SQL equality can merge values that are
     /// distinct as bits (`-0.0` and `0.0`).
@@ -696,12 +721,17 @@ impl<'a> Analyzer<'a> {
         }
     }
 
-    /// `ndv(a) = ndv(b)` on `o`, the output of filtering `input` by
-    /// `predicate`, for each `a = b` it holds.
+    /// `ndv(a) = ndv(b)` and `deg(a) = deg(b)` (`equal columns`) on `o`,
+    /// the output of filtering `input` by `predicate`, for each `a = b` it
+    /// holds.
     pub fn filter_ndv(&self, predicate: &Expr, input: &LogicalPlan, o: &OpOutput) {
         // Every surviving row has a = b (neither NULL).
         for (a, b) in equalities(predicate, input) {
             self.assert(o.ndv[a].eq(&o.ndv[b]));
+            // Rows sharing a's value share b's.
+            if let (Some(x), Some(y)) = (&o.deg[a], &o.deg[b]) {
+                self.assert_property("equal columns", vec![x.eq(y)]);
+            }
         }
     }
 }

@@ -21,7 +21,7 @@ async fn profiles(except: &str) -> Vec<ObservedPlan> {
 #[test]
 fn default_limits_are_unchanged() {
     let l = Limits::default();
-    assert_eq!((l.search_first, l.search, l.link, l.timeout_ms), (10_000_000, 300_000, 1_000_000, Some(10_000)));
+    assert_eq!((l.search_first, l.search, l.link, l.timeout_ms), (100_000_000, 3_000_000, 10_000_000, Some(60_000)));
     assert_eq!(Options::default().limits, l);
 }
 

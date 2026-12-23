@@ -27,7 +27,8 @@ impl<'a> Analyzer<'a> {
     ///   columns sum to at most `l`; `min` and `max` take their argument's
     ///   range ([`Self::aggregate_ranges`]). A `count`'s greatest value is
     ///   a key's degree ([`Self::group_count`]), and a key column's degree
-    ///   is within its input's ([`Self::group_key_degree`]).
+    ///   is within its input's ([`Self::group_key_degree`]) and the other
+    ///   keys' values ([`Self::key_extension`]).
     /// - **When**: ROLLUP, CUBE and GROUPING SETS get nothing: they may emit
     ///   more rows than they read.
     pub fn aggregate(&mut self, plan: &LogicalPlan, agg: &Aggregate) -> OpOutput {
@@ -88,6 +89,9 @@ impl<'a> Analyzer<'a> {
             }
         }
         self.determining_column(agg, &o);
+        // One row per combination of keys.
+        let keys: Vec<usize> = (0..agg.group_expr.len()).collect();
+        self.key_extension(&o, &keys, &super::sizes(plan, &o.facts)[..keys.len()]);
         // Grouping by a unique key leaves every row its own group, as does
         // grouping by columns that determine one.
         let cols: Option<Vec<Column>> = agg

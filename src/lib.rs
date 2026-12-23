@@ -492,15 +492,15 @@ pub struct Limits {
 }
 
 impl Default for Limits {
-    /// What cardinal has always used. Proofs take far less than the
-    /// search's; what reaches it is most often the search for a model
-    /// refuting a claim, a few tenths of a second to a few seconds on an
-    /// unloaded core. Over TPC-H every link check is decided well within
-    /// link's: proofs spend about 50, refutations about 700. The guard
-    /// only stops a check that stalls without spending its budget, far
-    /// beyond what the budget takes.
+    /// Ten times what cardinal first used, for the nonlinear degree
+    /// claims ([`Options::degree_products`]). Proofs take far less than
+    /// the search's; what reaches it is most often the search for a model
+    /// refuting a claim. Over TPC-H every link check is decided well
+    /// within link's: proofs spend about 50, refutations about 700. The
+    /// guard only stops a check that stalls without spending its budget,
+    /// far beyond what the budget takes.
     fn default() -> Limits {
-        Limits { search_first: 10_000_000, search: 300_000, link: 1_000_000, timeout_ms: Some(10_000) }
+        Limits { search_first: 100_000_000, search: 3_000_000, link: 10_000_000, timeout_ms: Some(60_000) }
     }
 }
 

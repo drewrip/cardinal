@@ -10,9 +10,9 @@
 //! | When | Rules |
 //! |---|---|
 //! | a count is made (`Analyzer::new_var`) | [`non_negative`](Analyzer::non_negative) |
-//! | an output is made (`Analyzer::fresh`) | [`ndv_within_rows`](Analyzer::ndv_within_rows), [`nonempty_ndv`](Analyzer::nonempty_ndv), [`boolean_ndv`](Analyzer::boolean_ndv), [`degree_within_rows`](Analyzer::degree_within_rows), [`degree_from_ndv`](Analyzer::degree_from_ndv) |
+//! | an output is made (`Analyzer::fresh`) | [`ndv_within_rows`](Analyzer::ndv_within_rows), [`nonempty_ndv`](Analyzer::nonempty_ndv), [`boolean_ndv`](Analyzer::boolean_ndv), [`degree_within_rows`](Analyzer::degree_within_rows), [`degree_from_ndv`](Analyzer::degree_from_ndv), [`degree_pigeonhole`](Analyzer::degree_pigeonhole) |
 //! | a stored table is scanned ([`Analyzer::scan`]) | [`same_table`](Analyzer::same_table), [`composite_key`](Analyzer::composite_key) and its [`key_extension`](Analyzer::key_extension), [`referenced_size`](Analyzer::referenced_size), with reference plans ([`crate::joint`]) only |
-//! | its rule is done (`Analyzer::finish`), by its domains | [`empty_domain`](Analyzer::empty_domain), [`ndv_within_domain`](Analyzer::ndv_within_domain), [`range_within_domain`](Analyzer::range_within_domain) |
+//! | its rule is done (`Analyzer::finish`), by its domains | [`empty_domain`](Analyzer::empty_domain), [`ndv_within_domain`](Analyzer::ndv_within_domain), [`range_within_domain`](Analyzer::range_within_domain), [`degree_within_domain`](Analyzer::degree_within_domain) |
 //! | 〃, by its subset bounds | [`bounded_sum`](Analyzer::bounded_sum), [`nulls_and_values`](Analyzer::nulls_and_values) |
 //! | 〃, by its keys | [`key_ndv`](Analyzer::key_ndv), `unique_columns`, [`key_extension`](Analyzer::key_extension) |
 //!
@@ -140,6 +140,28 @@ impl Analyzer<'_> {
         self.assert(deg.le(rows - ndv + int(1)));
     }
 
+    /// `degree pigeonhole`.
+    ///
+    /// - **Claim**: `X ≤ ndv · deg`.
+    /// - **When**: [`crate::Options::degree_products`]: it multiplies
+    ///   unknowns, and is counted.
+    /// - **Why**: each of the `ndv` values holds at most `deg` rows.
+    pub fn degree_pigeonhole(&self, deg: &Int, ndv: &Int, rows: &Int) {
+        if self.degree_products {
+            self.products.set(self.products.get() + 1);
+            self.assert(rows.le(Int::mul(&[ndv, deg])));
+        }
+    }
+
+    /// `degree within domain`.
+    ///
+    /// - **Claim**: `X ≤ n · deg` for a column whose domain holds `n`
+    ///   values, NULL included if it may occur; `deg = X` for one.
+    /// - **Why**: each value holds at most `deg` rows.
+    pub fn degree_within_domain(&self, deg: &Int, rows: &Int, n: u64) {
+        self.assert(rows.le(deg * int(n)));
+    }
+
     /// `boolean ndv`.
     ///
     /// - **Claim**: `ndv ≤ 3` for a boolean column: true, false and NULL.
@@ -158,7 +180,12 @@ impl Analyzer<'_> {
         for (j, v) in out.ndv.iter().enumerate() {
             match out.facts.dom(&col(plan, j), schema).size() {
                 Some(0) => self.empty_domain(&out.card),
-                Some(n) if n <= u64::MAX as u128 => self.ndv_within_domain(v, n as u64),
+                Some(n) if n <= u64::MAX as u128 => {
+                    self.ndv_within_domain(v, n as u64);
+                    if let Some(d) = &out.deg[j] {
+                        self.degree_within_domain(d, &out.card, n as u64);
+                    }
+                }
                 _ => {}
             }
         }
@@ -277,11 +304,9 @@ impl Analyzer<'_> {
     /// - **Claim**: `deg(a) ≤ Π` of the other columns' `ndv`, a column whose
     ///   domain holds `n` values counting as `n`, for each column `a`.
     /// - **When**: at most one other column's `ndv` is a factor, so the
-    ///   claim is linear.
+    ///   claim is linear; with more, within `max_product` and with
+    ///   [`crate::Options::degree_products`], counted.
     /// - **Why**: the rows with `a = v` differ on the other columns.
-    /// - **Not done**: with two or more `ndv` factors the claim holds too,
-    ///   and could be asserted within `max_product`, but it multiplies
-    ///   unknowns, which slows the solver. It is left out.
     pub fn key_extension(&self, out: &OpOutput, positions: &[usize], sizes: &[Option<u128>]) {
         let mut claims = vec![];
         for (n, &a) in positions.iter().enumerate() {
@@ -301,7 +326,12 @@ impl Analyzer<'_> {
             match factors[..] {
                 [] => claims.push(deg.le(int(constant as u64))),
                 [f] => claims.push(deg.le(f * int(constant as u64))),
-                // Sound, but a product of unknowns: left out (see above).
+                _ if self.degree_products => {
+                    if let Some(p) = product(&factors, self.max_product) {
+                        self.products.set(self.products.get() + 1);
+                        claims.push(deg.le(p * int(constant as u64)));
+                    }
+                }
                 _ => {}
             }
         }
