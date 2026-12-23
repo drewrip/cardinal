@@ -36,7 +36,9 @@ impl<'a> Analyzer<'a> {
     ///   foreign key keeps every value ([`Self::join_ndv_kept`]). Keys whose
     ///   values lie among one table's referenced key keep at least the
     ///   values both sides must share ([`Self::join_overlap`]). An inner
-    ///   join's equi-keys share their range ([`Self::join_ranges`]).
+    ///   join's equi-keys share their range ([`Self::join_ranges`]). The
+    ///   matched pairs are at most a side's rows times the other's key
+    ///   degree ([`Self::join_degrees`], `join fan-out`).
     /// - **Foreign keys** through joins: a join keeps each of a side's rows
     ///   once if each matches exactly once (inner, on a foreign key from it)
     ///   or at most once (outer, on the other side's unique key), so a
@@ -129,7 +131,14 @@ impl<'a> Analyzer<'a> {
             | JoinType::LeftMark
             | JoinType::RightMark => {}
         }
-        self.join_parts(join, &o, &l, &r, &inner, keys);
+        let (i, ml, mr) = self.join_parts(join, &o, &l, &r, &inner, keys);
+        let i = match join.join_type {
+            JoinType::Inner => Some(o.card.clone()),
+            _ => i,
+        };
+        if let Some(i) = &i {
+            self.join_degrees(join, i, &l, &r, ml.as_ref(), mr.as_ref(), keys);
+        }
         self.join_overlap(join, &o, &l, &r);
         self.join_sides(join, &o, &l, &r);
         self.join_ndv_kept(join, &o, &l, &r, keys);
@@ -182,10 +191,20 @@ impl<'a> Analyzer<'a> {
     ///   NULL-aware), `r − m_r` (right anti). Each `m ≤` its side and `≤ i`,
     ///   `i ≥ 1 ⇒ m ≥ 1`; `m = i` if the other side's key is unique, and
     ///   `m = i =` its side on a foreign key from it.
-    pub fn join_parts(&mut self, join: &Join, o: &OpOutput, l: &OpOutput, r: &OpOutput, inner: &Int, keys: JoinKeys) {
+    ///
+    /// Returns `i`, `m_l` and `m_r`, those it has.
+    pub fn join_parts(
+        &mut self,
+        join: &Join,
+        o: &OpOutput,
+        l: &OpOutput,
+        r: &OpOutput,
+        inner: &Int,
+        keys: JoinKeys,
+    ) -> (Option<Int>, Option<Int>, Option<Int>) {
         let parts = auxiliary_joins(join);
         if parts.is_empty() {
-            return;
+            return (None, None, None);
         }
         let JoinKeys { right_unique: ru, left_unique: lu, fk_left: fl, fk_right: fr } = keys;
         let name = self.name_of(&o.card);
@@ -223,9 +242,53 @@ impl<'a> Analyzer<'a> {
             (JoinType::Full, Some(i), Some(ul), Some(ur)) => Int::add(&[i, ul, ur]),
             (JoinType::LeftAnti, _, Some(ul), _) => ul.clone(),
             (JoinType::RightAnti, _, _, Some(ur)) => ur.clone(),
-            _ => return,
+            _ => return (i, ml, mr),
         };
         self.assert(o.card.eq(&rows));
+        (i, ml, mr)
+    }
+
+    /// `join fan-out`, part of [`Self::join`]: `i` is the pairs matched on
+    /// the equi-keys, the output's rows for an inner join, its auxiliary
+    /// inner join's (`{o}_inner`) for an outer one; `m_l` and `m_r` the
+    /// rows of each side with a partner, where [`Self::join_parts`] has
+    /// them.
+    ///
+    /// - **Claim**: for each equi-pair `a = b` of non-float columns with
+    ///   degrees: `i ≤ l · deg_r(b)` and `i ≤ r · deg_l(a)`, and with
+    ///   `m_l`, `m_r`: `i ≤ m_l · deg_r(b)`, `i ≤ m_r · deg_l(a)`. Each
+    ///   claim multiplies two unknowns, and is counted
+    ///   ([`crate::BuildStats::degree_products`]).
+    /// - **When**: [`crate::Options::degree_products`]. Not the side
+    ///   whose rows each match at most once (the other's key is unique, or
+    ///   a foreign key): `i ≤` its rows already says more.
+    /// - **Why**: a left row with `a = v` matches at most the right's rows
+    ///   with `b = v`, at most `deg_r(b)`. A pair matching on every key
+    ///   matches on each, so each pair of a composite key gives its own
+    ///   claim. NULL counts as a value of the degree, so NULL-safe keys are
+    ///   covered too.
+    #[allow(clippy::too_many_arguments)]
+    pub fn join_degrees(&self, join: &Join, i: &Int, l: &OpOutput, r: &OpOutput, ml: Option<&Int>, mr: Option<&Int>, keys: JoinKeys) {
+        if !self.degree_products {
+            return;
+        }
+        let JoinKeys { right_unique: ru, left_unique: lu, fk_left: fl, fk_right: fr } = keys;
+        let mut claims = vec![];
+        for (ia, ib) in join.on.iter().filter_map(|(a, b)| exact_pair(join, a, b)) {
+            // Each left row matches at most deg_r(b) right rows; the mirror.
+            for (rows, matched, deg, once) in [(&l.card, ml, &r.deg[ib], ru || fl), (&r.card, mr, &l.deg[ia], lu || fr)] {
+                let Some(deg) = deg else { continue };
+                if once {
+                    continue;
+                }
+                claims.push(i.le(Int::mul(&[rows, deg])));
+                if let Some(m) = matched {
+                    claims.push(i.le(Int::mul(&[m, deg])));
+                }
+            }
+        }
+        self.products.set(self.products.get() + claims.len());
+        self.assert_property("join fan-out", claims);
     }
 
     /// Part of [`Self::join`]: an equi-join on one key keeps the key values

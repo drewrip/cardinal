@@ -288,6 +288,7 @@ fn analyze(
         a = a.with_degrees(plan);
     }
     a.limits = options.limits;
+    a.degree_products = options.degree_products;
     let joint = !plans.is_empty();
     if joint {
         a.referenced_sizes = true;
@@ -343,6 +344,7 @@ fn analyze(
         link_classes: linked.classes,
         links: linked.links,
         link_checks: linked.checks,
+        degree_products: a.products.get(),
         ..stats
     };
     let mut nodes = a.nodes;

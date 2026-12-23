@@ -1,13 +1,20 @@
-//! Degrees from reference plans: the profiles under `tests/duckdb/deg`
-//! (`GROUP BY k HAVING count(*) > d`, at `d` and one below `k`'s greatest
-//! degree, at TPC-H scale factor 0.01) pin the degree of `k` on its table's
-//! scan in the query.
+//! Degrees from reference plans, at TPC-H scale factor 0.01. The profiles
+//! under `tests/duckdb/deg`: probes `GROUP BY k HAVING count(*) > d`, at
+//! `d` and one below `k`'s greatest degree, which pin the degree of `k` on
+//! its table's scan in the query; `input_*`, which pin a join's filtered
+//! inputs; and `join_*`, the joins they bound, run for their true rows.
 
 mod fixtures;
 
 use cardinal::observed::ObservedPlan;
+use std::sync::Arc;
+
+use datafusion::arrow::datatypes::{Field, Schema};
+use datafusion::common::{Constraint, Constraints};
+use datafusion::datasource::MemTable;
+use datafusion::prelude::SessionContext;
 use cardinal::{Analysis, Options};
-use fixtures::{context, foreign_keys, plans};
+use fixtures::{context, foreign_keys, json, plans};
 use z3::ast::Int;
 use z3::{SatResult, Solver};
 
@@ -22,9 +29,8 @@ async fn probes(prefix: &str) -> Vec<ObservedPlan> {
 
 /// The least and greatest degree `sql`'s constraints, with `probes`, allow
 /// column `column` of its scan of `table`.
-async fn degree(sql: &str, table: &str, column: &str, probes: &[ObservedPlan]) -> (i64, Option<i64>) {
-    let ctx = context();
-    let a = Analysis::sql(&ctx, sql).await.unwrap().options(options()).with_plans(probes).build().unwrap();
+async fn degree(ctx: &SessionContext, sql: &str, table: &str, column: &str, probes: &[ObservedPlan]) -> (i64, Option<i64>) {
+    let a = Analysis::sql(ctx, sql).await.unwrap().options(options()).with_plans(probes).build().unwrap();
     let (scan, _) = a.scans.iter().find(|(_, t)| t == table).unwrap_or_else(|| panic!("no scan of {table}: {}", a.plan));
     let scanned: Vec<String> = a
         .constraints()
@@ -74,7 +80,7 @@ fn projected(line: &str, j: usize) -> Option<&str> {
 
 /// `HAVING count(*) > d − 1` keeps groups and `> d` none: the key's
 /// greatest degree is `d`, on the query's own scan of its table; without
-/// them it is only at least 1.
+/// them it is only at least 1. With keys or without.
 #[tokio::test]
 async fn having_probes_pin_a_degree() {
     let cases = [
@@ -83,9 +89,95 @@ async fn having_probes_pin_a_degree() {
         ("SELECT count(*) FROM partsupp JOIN part ON ps_partkey = p_partkey", "partsupp", "ps_partkey", "ps_partkey", 4),
         ("SELECT count(*) FROM lineitem JOIN part ON l_partkey = p_partkey", "lineitem", "l_partkey", "l_partkey", 51),
     ];
-    for (sql, table, column, prefix, d) in cases {
-        assert_eq!(degree(sql, table, column, &probes(prefix).await).await, (d, Some(d)), "{table}.{column}");
-        let (lo, hi) = degree(sql, table, column, &[]).await;
-        assert!(lo <= 1 && hi.is_none(), "{table}.{column} without probes: {lo}..{hi:?}");
+    for ctx in [context(), keyed_context().await] {
+        for (sql, table, column, prefix, d) in cases {
+            assert_eq!(degree(&ctx, sql, table, column, &probes(prefix).await).await, (d, Some(d)), "{table}.{column}");
+            let (lo, hi) = degree(&ctx, sql, table, column, &[]).await;
+            assert!(lo <= 1 && hi.is_none(), "{table}.{column} without probes: {lo}..{hi:?}");
+        }
     }
 }
+
+/// The TPC-H tables, empty, as [`context`] makes them, with their primary
+/// keys declared, their columns NOT NULL.
+async fn keyed_context() -> SessionContext {
+    let keys: &[(&str, &[&str])] = &[
+        ("region", &["r_regionkey"]),
+        ("nation", &["n_nationkey"]),
+        ("part", &["p_partkey"]),
+        ("supplier", &["s_suppkey"]),
+        ("partsupp", &["ps_partkey", "ps_suppkey"]),
+        ("customer", &["c_custkey"]),
+        ("orders", &["o_orderkey"]),
+        ("lineitem", &["l_orderkey", "l_linenumber"]),
+    ];
+    let mut tables: Vec<(String, Vec<(String, String)>)> = vec![];
+    for c in json("catalog.json").as_array().unwrap() {
+        let table = c["table_name"].as_str().unwrap();
+        let column = (c["column_name"].as_str().unwrap().to_string(), c["data_type"].as_str().unwrap().to_string());
+        match tables.last_mut() {
+            Some((t, columns)) if t == table => columns.push(column),
+            _ => tables.push((table.to_string(), vec![column])),
+        }
+    }
+    let ctx = SessionContext::new();
+    for (table, columns) in tables {
+        let (_, key) = keys.iter().find(|(t, _)| *t == table).unwrap();
+        let fields: Vec<Field> =
+            columns.iter().map(|(c, t)| Field::new(c, fixtures::arrow_type(t), !key.contains(&c.as_str()))).collect();
+        let positions = key.iter().map(|k| columns.iter().position(|(c, _)| c == k).unwrap()).collect();
+        let constraints = Constraints::new_unverified(vec![Constraint::PrimaryKey(positions)]);
+        let mem = MemTable::try_new(Arc::new(Schema::new(fields)), vec![vec![]]).unwrap().with_constraints(constraints);
+        ctx.register_table(table.as_str(), Arc::new(mem)).unwrap();
+    }
+    ctx
+}
+
+/// `DEG.md`'s six joins, reconstructed, and the upper bound each must
+/// reach or beat: the one its replay derived from the profiles.
+const JOINS: &[(&str, u64)] = &[
+    ("join_selective_orders", 112),
+    ("join_broader_orders", 26_670),
+    ("join_filtered_lineitem", 112),
+    ("join_orders_fk", 60_175),
+    ("join_nation_customers", 100),
+    ("join_lineitem_partsupp", 33_964),
+];
+
+/// Each join, with every probe and input as reference plans, but not its
+/// own profile: without keys, and with primary and foreign keys. Its upper
+/// bound holds its true rows and is at most the cap; without degrees, or
+/// without their products, it is looser, but for the foreign key's
+/// control.
+#[tokio::test]
+async fn degrees_bound_joins() {
+    let all = plans("deg").await;
+    let references: Vec<&ObservedPlan> = all.iter().filter(|p| !p.name.starts_with("join_")).collect();
+    for keyed in [false, true] {
+        let ctx = if keyed { keyed_context().await } else { context() };
+        let fks = if keyed { foreign_keys() } else { vec![] };
+        for &(name, cap) in JOINS {
+            let own = all.iter().find(|p| p.name == name).unwrap();
+            let rows = own.nodes[own.root].rows;
+            let sql = fixtures::query("deg", name);
+            let bound = |degrees: bool, degree_products: bool| {
+                let options = Options { foreign_keys: fks.clone(), degrees, degree_products, ..Default::default() };
+                let (ctx, sql, references) = (&ctx, &sql, &references);
+                async move {
+                    let a = Analysis::sql(ctx, sql).await.unwrap().options(options).with_plans(references.iter().copied()).build().unwrap();
+                    a.bounds().unwrap()
+                }
+            };
+            let (with, without) = (bound(true, true).await, bound(false, true).await);
+            // Only the products bound rows by degrees.
+            assert_eq!(bound(true, false).await, without, "{name} (keys: {keyed})");
+            println!("{name} (keys: {keyed}): {rows} rows, upper {:?}, without degrees {:?}", with.upper, without.upper);
+            assert!(with.holds(rows), "{name} (keys: {keyed}): {with:?} misses {rows}");
+            assert!(with.upper.is_some_and(|u| u <= cap), "{name} (keys: {keyed}): {with:?} above {cap}");
+            if name != "join_orders_fk" {
+                assert!(without.upper.is_none_or(|u| u > cap), "{name} (keys: {keyed}): {without:?} needs no degrees");
+            }
+        }
+    }
+}
+

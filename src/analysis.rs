@@ -166,6 +166,11 @@ pub struct Analyzer<'a> {
     /// The names of the columns that get degree variables
     /// ([`degreed_columns`]): none unless [`crate::Options::degrees`].
     pub(crate) degreed: BTreeSet<String>,
+    /// Whether to assert the claims that multiply a degree by a count
+    /// ([`crate::Options::degree_products`]).
+    pub(crate) degree_products: bool,
+    /// How many of those were asserted.
+    pub(crate) products: std::cell::Cell<usize>,
     /// Whether to assert [`referenced size`](Self::referenced_size) on each
     /// scan, with reference plans ([`crate::joint`]).
     pub(crate) referenced_sizes: bool,
@@ -344,6 +349,8 @@ impl<'a> Analyzer<'a> {
             relied: RefCell::new(Vec::new()),
             ranged: BTreeSet::new(),
             degreed: BTreeSet::new(),
+            degree_products: true,
+            products: std::cell::Cell::new(0),
             referenced_sizes: false,
             limits: crate::Limits::default(),
         }

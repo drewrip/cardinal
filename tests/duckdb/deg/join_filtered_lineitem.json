@@ -1,0 +1,129 @@
+{
+    "total_memory_allocated": 3145728,
+    "total_bytes_written": 0,
+    "total_bytes_read": 786432,
+    "system_peak_temp_dir_size": 0,
+    "system_peak_buffer_memory": 7208960,
+    "rows_returned": 0,
+    "result_set_size": 0,
+    "latency": 0.000883708,
+    "wal_replay_entry_count": 0,
+    "extra_info": {},
+    "commit_local_storage_latency": 0.0,
+    "attach_load_storage_latency": 0.0,
+    "query_name": "EXPLAIN (ANALYZE, FORMAT JSON)\nselect o_orderkey, l_linenumber from orders join lineitem on o_orderkey = l_orderkey where o_totalprice > 400000 and l_quantity < 24\n;",
+    "cpu_time": 0.0003662060000000001,
+    "checkpoint_latency": 0.0,
+    "cumulative_cardinality": 25159,
+    "waiting_to_attach_latency": 0.0,
+    "write_to_wal_latency": 0.0,
+    "attach_replay_wal_latency": 0.0,
+    "blocked_thread_time": 0.0,
+    "cumulative_rows_scanned": 75175,
+    "children": [
+        {
+            "system_peak_temp_dir_size": 0,
+            "result_set_size": 0,
+            "operator_type": "EXPLAIN_ANALYZE",
+            "operator_timing": 4.2e-8,
+            "operator_rows_scanned": 0,
+            "extra_info": {},
+            "system_peak_buffer_memory": 0,
+            "cumulative_rows_scanned": 75175,
+            "cpu_time": 0.0003662060000000001,
+            "operator_name": "EXPLAIN_ANALYZE",
+            "cumulative_cardinality": 25159,
+            "operator_cardinality": 0,
+            "children": [
+                {
+                    "cumulative_cardinality": 25159,
+                    "operator_cardinality": 12,
+                    "cumulative_rows_scanned": 75175,
+                    "operator_name": "PROJECTION",
+                    "cpu_time": 0.0003661640000000001,
+                    "operator_rows_scanned": 0,
+                    "system_peak_buffer_memory": 0,
+                    "extra_info": {
+                        "Projections": [
+                            "o_orderkey",
+                            "l_linenumber"
+                        ],
+                        "Estimated Cardinality": "3281"
+                    },
+                    "operator_timing": 1.25e-7,
+                    "system_peak_temp_dir_size": 0,
+                    "result_set_size": 192,
+                    "operator_type": "PROJECTION",
+                    "children": [
+                        {
+                            "system_peak_temp_dir_size": 0,
+                            "result_set_size": 192,
+                            "operator_type": "HASH_JOIN",
+                            "operator_timing": 0.000072915,
+                            "operator_rows_scanned": 0,
+                            "extra_info": {
+                                "Join Type": "INNER",
+                                "Conditions": "l_orderkey = o_orderkey",
+                                "Estimated Cardinality": "3281"
+                            },
+                            "system_peak_buffer_memory": 0,
+                            "cumulative_rows_scanned": 75175,
+                            "cpu_time": 0.0003660390000000001,
+                            "operator_name": "HASH_JOIN",
+                            "cumulative_cardinality": 25147,
+                            "operator_cardinality": 12,
+                            "children": [
+                                {
+                                    "cumulative_cardinality": 25119,
+                                    "operator_cardinality": 25119,
+                                    "cumulative_rows_scanned": 60175,
+                                    "operator_name": "SEQ_SCAN",
+                                    "cpu_time": 0.00021716600000000005,
+                                    "operator_rows_scanned": 60175,
+                                    "system_peak_buffer_memory": 0,
+                                    "extra_info": {
+                                        "Table": "tpch.main.lineitem",
+                                        "Type": "Sequential Scan",
+                                        "Projections": [
+                                            "l_orderkey",
+                                            "l_linenumber"
+                                        ],
+                                        "Filters": "l_quantity<24.00",
+                                        "Dynamic Filters": "optional: l_orderkey IN (4421, 6882, 10209, 15779, 17571, 29158, 35460, 39456, 39620, 44707, 45382, 52480, 52965, 55937, 57376, 59106) AND optional: l_orderkey>=4421 AND optional: l_orderkey<=59106",
+                                        "Estimated Cardinality": "12035"
+                                    },
+                                    "operator_timing": 0.00021716600000000005,
+                                    "system_peak_temp_dir_size": 0,
+                                    "result_set_size": 401904,
+                                    "operator_type": "TABLE_SCAN",
+                                    "children": []
+                                },
+                                {
+                                    "cumulative_cardinality": 16,
+                                    "operator_cardinality": 16,
+                                    "cumulative_rows_scanned": 15000,
+                                    "operator_name": "SEQ_SCAN",
+                                    "cpu_time": 0.000075958,
+                                    "operator_rows_scanned": 15000,
+                                    "system_peak_buffer_memory": 0,
+                                    "extra_info": {
+                                        "Table": "tpch.main.orders",
+                                        "Type": "Sequential Scan",
+                                        "Projections": "o_orderkey",
+                                        "Filters": "o_totalprice>400000.00",
+                                        "Estimated Cardinality": "3000"
+                                    },
+                                    "operator_timing": 0.000075958,
+                                    "system_peak_temp_dir_size": 0,
+                                    "result_set_size": 128,
+                                    "operator_type": "TABLE_SCAN",
+                                    "children": []
+                                }
+                            ]
+                        }
+                    ]
+                }
+            ]
+        }
+    ]
+}

@@ -22,7 +22,7 @@ pub fn json(path: &str) -> Value {
 }
 
 /// DuckDB's type names as Arrow types.
-fn arrow_type(t: &str) -> DataType {
+pub fn arrow_type(t: &str) -> DataType {
     if let Some(ps) = t.strip_prefix("DECIMAL(").and_then(|r| r.strip_suffix(')')) {
         let (p, s) = ps.split_once(',').unwrap();
         return DataType::Decimal128(p.trim().parse().unwrap(), s.trim().parse().unwrap());

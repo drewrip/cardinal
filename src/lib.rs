@@ -180,6 +180,9 @@ pub struct BuildStats {
     pub links: usize,
     /// How link's checks came out.
     pub link_checks: CheckStats,
+    /// Claims asserted that multiply a degree by a row count
+    /// ([`Options::degree_products`]).
+    pub degree_products: usize,
 }
 
 /// One of the query's operators, as [`PlanBounds::nodes`] lists them:
@@ -449,6 +452,11 @@ pub struct Options {
     /// sharing one value, and the rules on it. Off, no column has one.
     /// Defaults to true.
     pub degrees: bool,
+    /// With [`Options::degrees`], also assert the claims that multiply a
+    /// degree by a row count (a join's matched pairs, `i ≤ l · deg_r`):
+    /// the only ones that bound rows by degrees, and nonlinear, so slower
+    /// to solve. Defaults to true.
+    pub degree_products: bool,
 }
 
 impl Default for Options {
@@ -459,6 +467,7 @@ impl Default for Options {
             trace: false,
             limits: Limits::default(),
             degrees: true,
+            degree_products: true,
         }
     }
 }
