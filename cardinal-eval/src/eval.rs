@@ -37,12 +37,16 @@ pub struct Common {
     /// Give every table's row count.
     #[arg(long)]
     pub cardinalities: bool,
+    /// Track key degrees (`Options::degrees`).
+    #[arg(long)]
+    pub degrees: bool,
     /// No Z3 budget: `Limits::unbounded`.
     #[arg(long)]
     pub unbounded: bool,
-    /// Multiply every Z3 budget, and the wall-clock guard, by this.
-    #[arg(long, default_value_t = 1, conflicts_with = "unbounded")]
-    pub budget_scale: u32,
+    /// Multiply every Z3 budget, and the wall-clock guard, by this: below
+    /// 1 to shrink them.
+    #[arg(long, default_value_t = 1.0, conflicts_with = "unbounded")]
+    pub budget_scale: f64,
     #[arg(long, value_enum, default_value = "contended")]
     pub timing: Timing,
     /// Jobs run again alone after the run, which must agree.
@@ -67,12 +71,13 @@ impl Common {
             return Limits::unbounded();
         }
         let d = Limits::default();
-        let n = self.budget_scale;
+        // Float to integer casts saturate.
+        let scale = |v: u32| (v as f64 * self.budget_scale).round().max(1.0) as u32;
         Limits {
-            search_first: d.search_first.saturating_mul(n),
-            search: d.search.saturating_mul(n),
-            link: d.link.saturating_mul(n),
-            timeout_ms: d.timeout_ms.map(|t| t.saturating_mul(n)),
+            search_first: scale(d.search_first),
+            search: scale(d.search),
+            link: scale(d.link),
+            timeout_ms: d.timeout_ms.map(scale),
         }
     }
 
@@ -95,7 +100,7 @@ impl Common {
             "manifest": bench.manifest,
             "revision": revision(),
             "switches": switches,
-            "options": {"max_product": bench.options().max_product, "foreign_keys": bench.foreign_keys.len(), "limits": format!("{limits:?}")},
+            "options": {"max_product": bench.options().max_product, "degrees": bench.options().degrees, "foreign_keys": bench.foreign_keys.len(), "limits": format!("{limits:?}")},
             "seed": self.seed,
             "q_ref": q_ref,
             "q_target": q_target,

@@ -82,6 +82,8 @@ pub struct Benchmark {
     pub q_target: Vec<String>,
     pub ctx: SessionContext,
     pub catalog: Arc<Catalog>,
+    /// Whether analyses track key degrees ([`Options::degrees`]).
+    pub degrees: bool,
 }
 
 impl Benchmark {
@@ -134,6 +136,7 @@ impl Benchmark {
             ctx,
             catalog,
             dir,
+            degrees: false,
         })
     }
 
@@ -146,9 +149,10 @@ impl Benchmark {
         Ok(())
     }
 
-    /// The analysis options every eval uses: the benchmark's foreign keys.
+    /// The analysis options every eval uses: the benchmark's foreign keys,
+    /// and degrees if asked for.
     pub fn options(&self) -> Options {
-        Options { foreign_keys: self.foreign_keys.clone(), ..Default::default() }
+        Options { foreign_keys: self.foreign_keys.clone(), degrees: self.degrees, ..Default::default() }
     }
 
     /// Query `q` as DataFusion plans it, against the benchmark's tables.

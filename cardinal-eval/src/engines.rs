@@ -28,7 +28,8 @@ pub struct EnginesArgs {
 
 pub async fn engines(args: EnginesArgs) -> Result<()> {
     let c = &args.common;
-    let bench = Benchmark::load(&c.data, &c.bench).await?;
+    let mut bench = Benchmark::load(&c.data, &c.bench).await?;
+    bench.degrees = c.degrees;
     bench.require_prepared()?;
     let engines: Vec<String> = match args.engines.is_empty() {
         true => bench.profiles.keys().cloned().collect(),

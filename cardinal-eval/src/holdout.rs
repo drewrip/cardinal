@@ -88,7 +88,7 @@ struct Switches {
     max_k: Option<usize>,
     cardinalities: bool,
     unbounded: bool,
-    budget_scale: u32,
+    budget_scale: f64,
     instances: u32,
     operators: bool,
 }
@@ -178,7 +178,8 @@ pub fn joins(ops: &[Operator], id: usize) -> usize {
 
 pub async fn holdout(args: HoldoutArgs) -> Result<()> {
     let c = &args.common;
-    let bench = Benchmark::load(&c.data, &c.bench).await?;
+    let mut bench = Benchmark::load(&c.data, &c.bench).await?;
+    bench.degrees = c.degrees;
     bench.require_prepared()?;
     let sw = args.switches();
     if sw.operators && bench.operator_truth.is_empty() {
