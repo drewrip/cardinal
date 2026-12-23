@@ -1,0 +1,1 @@
+select o1.o_orderkey, j.l_linenumber from orders o1 join (select l_orderkey, l_linenumber from lineitem join orders o2 on l_orderkey = o2.o_orderkey) j on o1.o_orderkey = j.l_orderkey where o1.o_totalprice > 400000

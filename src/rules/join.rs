@@ -3,7 +3,7 @@
 use datafusion::common::{Column, JoinType, NullEquality};
 use datafusion::logical_expr::Expr;
 use datafusion::logical_expr::logical_plan::{Join, LogicalPlan};
-use z3::ast::Int;
+use z3::ast::{Bool, Int};
 
 use super::op_output::{columns, ranges, with_card};
 use super::{aligned, child_column, col, exact_index, key_column, passed_rows, strip_alias};
@@ -39,7 +39,9 @@ impl<'a> Analyzer<'a> {
     ///   values both sides must share ([`Self::join_overlap`]). An inner
     ///   join's equi-keys share their range ([`Self::join_ranges`]). The
     ///   matched pairs are at most a side's rows times the other's key
-    ///   degree ([`Self::join_degrees`], `join fan-out`).
+    ///   degree ([`Self::join_degrees`], `join fan-out`), and a side whose
+    ///   rows each match at most once keeps its degrees
+    ///   ([`Self::join_degree`]).
     /// - **Foreign keys** through joins: a join keeps each of a side's rows
     ///   once if each matches exactly once (inner, on a foreign key from it)
     ///   or at most once (outer, on the other side's unique key), so a
@@ -151,6 +153,7 @@ impl<'a> Analyzer<'a> {
         self.join_overlap(join, &o, &l, &r);
         self.join_sides(join, &o, &l, &r);
         self.join_ndv_kept(join, &o, &l, &r, keys);
+        self.join_degree(join, &o, &l, &r, keys);
         self.join_ranges(plan, join, &o);
         o.facts = join_facts(plan, join, &l.facts, &r.facts);
         // Semi, anti and mark joins keep a subset of one side's rows.
@@ -351,6 +354,80 @@ impl<'a> Analyzer<'a> {
         for (ia, ib) in join.on.iter().filter_map(|(a, b)| exact_pair(join, a, b)) {
             self.assert(o.ndv[ia].eq(&o.ndv[nl + ib]));
         }
+    }
+
+    /// `join degree`, part of [`Self::join`]: what a join's output columns'
+    /// degrees are of its inputs'.
+    ///
+    /// - **Claim**: on an inner join, a side whose rows each match at most
+    ///   once (the other side's key is unique) has its columns' rows among
+    ///   its own, `deg ≤` its own; exactly once (a foreign key from it to
+    ///   the other side's whole table), `deg =` its own. A left join whose
+    ///   left rows each match at most once keeps each once, padded or not:
+    ///   `deg =` its own; a right join the mirror. On an inner join, each
+    ///   equi-pair `a = b` of non-float columns has `deg(a) = deg(b)`.
+    ///   Without a declared key, a degree witnesses one: `deg_r(b) ≤ 1 ⇒`
+    ///   the left side's claim, for each equi-pair, and the mirror.
+    /// - **Not here**: a full join, whose padded rows add NULLs to the
+    ///   preserved side's columns. Rows matching more than once multiply a
+    ///   value's rows by the other side's: `deg_o(c) ≤ deg_l(c) · deg_r(b)`
+    ///   holds, and could be asserted, but multiplies unknowns, so it is
+    ///   left out.
+    pub fn join_degree(&self, join: &Join, o: &OpOutput, l: &OpOutput, r: &OpOutput, keys: JoinKeys) {
+        let JoinKeys { right_unique: ru, left_unique: lu, fk_left: fl, fk_right: fr } = keys;
+        let nl = l.ndv.len();
+        // The output's columns from `at` on are `side`'s rows: some of them
+        // (`≤`), or each once (`=`).
+        let kept = |side: &OpOutput, at: usize, each_once: bool| -> Vec<Bool> {
+            let pairs: Vec<(&Int, &Int)> = side
+                .deg
+                .iter()
+                .enumerate()
+                .filter_map(|(i, d)| Some((o.deg[at + i].as_ref()?, d.as_ref()?)))
+                .collect();
+            pairs.into_iter().map(|(a, b)| if each_once { a.eq(b) } else { a.le(b) }).collect()
+        };
+        let mut claims = vec![];
+        // Each left row matches at most once if the right key's values each
+        // have at most one row; the mirror.
+        let pairs: Vec<(usize, usize)> = join.on.iter().filter_map(|(a, b)| exact_pair(join, a, b)).collect();
+        let at_most_once = |side: &OpOutput, i: usize| side.deg[i].as_ref().map(|d| d.le(int(1)));
+        let witnessed = |claims: &mut Vec<Bool>, side: &OpOutput, at: usize, other: &OpOutput, keys: Vec<usize>, each_once: bool| {
+            for k in keys {
+                let Some(once) = at_most_once(other, k) else { continue };
+                claims.extend(kept(side, at, each_once).into_iter().map(|c| once.implies(c)));
+            }
+        };
+        let (left_keys, right_keys): (Vec<usize>, Vec<usize>) = pairs.iter().copied().unzip();
+        match join.join_type {
+            JoinType::Inner if !(ru || fl) => witnessed(&mut claims, l, 0, r, right_keys.clone(), false),
+            JoinType::Left if !(ru || fl) => witnessed(&mut claims, l, 0, r, right_keys.clone(), true),
+            _ => {}
+        }
+        match join.join_type {
+            JoinType::Inner if !(lu || fr) => witnessed(&mut claims, r, nl, l, left_keys, false),
+            JoinType::Right if !(lu || fr) => witnessed(&mut claims, r, nl, l, left_keys, true),
+            _ => {}
+        }
+        match join.join_type {
+            JoinType::Inner => {
+                if ru || fl {
+                    claims.extend(kept(l, 0, fl));
+                }
+                if lu || fr {
+                    claims.extend(kept(r, nl, fr));
+                }
+                for (ia, ib) in join.on.iter().filter_map(|(a, b)| exact_pair(join, a, b)) {
+                    if let (Some(a), Some(b)) = (&o.deg[ia], &o.deg[nl + ib]) {
+                        claims.push(a.eq(b));
+                    }
+                }
+            }
+            JoinType::Left if ru || fl => claims.extend(kept(l, 0, true)),
+            JoinType::Right if lu || fr => claims.extend(kept(r, nl, true)),
+            _ => {}
+        }
+        self.assert_property("join degree", claims);
     }
 
     /// The table whose referenced key holds every non-NULL value of `side`'s

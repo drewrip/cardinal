@@ -1,0 +1,190 @@
+{
+    "total_memory_allocated": 7340032,
+    "total_bytes_written": 0,
+    "total_bytes_read": 524288,
+    "system_peak_temp_dir_size": 0,
+    "system_peak_buffer_memory": 11665408,
+    "rows_returned": 0,
+    "result_set_size": 0,
+    "latency": 0.008767959,
+    "wal_replay_entry_count": 0,
+    "extra_info": {},
+    "commit_local_storage_latency": 0.0,
+    "attach_load_storage_latency": 0.0,
+    "query_name": "EXPLAIN (ANALYZE, FORMAT JSON)\nselect o1.o_orderkey, j.l_linenumber from orders o1 join (select l_orderkey, l_linenumber from lineitem join orders o2 on l_orderkey = o2.o_orderkey) j on o1.o_orderkey = j.l_orderkey where o1.o_totalprice > 400000\n;",
+    "cpu_time": 0.001955453,
+    "checkpoint_latency": 0.0,
+    "cumulative_cardinality": 179678,
+    "waiting_to_attach_latency": 0.0,
+    "write_to_wal_latency": 0.0,
+    "attach_replay_wal_latency": 0.0,
+    "blocked_thread_time": 0.0,
+    "cumulative_rows_scanned": 90175,
+    "children": [
+        {
+            "system_peak_temp_dir_size": 0,
+            "result_set_size": 0,
+            "operator_type": "EXPLAIN_ANALYZE",
+            "operator_timing": 1.67e-7,
+            "operator_rows_scanned": 0,
+            "extra_info": {},
+            "system_peak_buffer_memory": 0,
+            "cumulative_rows_scanned": 90175,
+            "cpu_time": 0.001955453,
+            "operator_name": "EXPLAIN_ANALYZE",
+            "cumulative_cardinality": 179678,
+            "operator_cardinality": 0,
+            "children": [
+                {
+                    "cumulative_cardinality": 179678,
+                    "operator_cardinality": 110,
+                    "cumulative_rows_scanned": 90175,
+                    "operator_name": "PROJECTION",
+                    "cpu_time": 0.0019552859999999997,
+                    "operator_rows_scanned": 0,
+                    "system_peak_buffer_memory": 0,
+                    "extra_info": {
+                        "Projections": [
+                            "o_orderkey",
+                            "l_linenumber"
+                        ],
+                        "Estimated Cardinality": "22362"
+                    },
+                    "operator_timing": 8.4e-8,
+                    "system_peak_temp_dir_size": 0,
+                    "result_set_size": 1760,
+                    "operator_type": "PROJECTION",
+                    "children": [
+                        {
+                            "system_peak_temp_dir_size": 0,
+                            "result_set_size": 1760,
+                            "operator_type": "HASH_JOIN",
+                            "operator_timing": 0.0005642049999999999,
+                            "operator_rows_scanned": 0,
+                            "extra_info": {
+                                "Join Type": "INNER",
+                                "Conditions": "l_orderkey = o_orderkey",
+                                "Estimated Cardinality": "22362"
+                            },
+                            "system_peak_buffer_memory": 0,
+                            "cumulative_rows_scanned": 90175,
+                            "cpu_time": 0.0019552019999999996,
+                            "operator_name": "HASH_JOIN",
+                            "cumulative_cardinality": 179568,
+                            "operator_cardinality": 110,
+                            "children": [
+                                {
+                                    "cumulative_cardinality": 179442,
+                                    "operator_cardinality": 54814,
+                                    "cumulative_rows_scanned": 75175,
+                                    "operator_name": "PROJECTION",
+                                    "cpu_time": 0.0006021639999999998,
+                                    "operator_rows_scanned": 0,
+                                    "system_peak_buffer_memory": 0,
+                                    "extra_info": {
+                                        "Projections": [
+                                            "l_orderkey",
+                                            "l_linenumber"
+                                        ],
+                                        "Estimated Cardinality": "82026"
+                                    },
+                                    "operator_timing": 0.0000014109999999999995,
+                                    "system_peak_temp_dir_size": 0,
+                                    "result_set_size": 877024,
+                                    "operator_type": "PROJECTION",
+                                    "children": [
+                                        {
+                                            "system_peak_temp_dir_size": 0,
+                                            "result_set_size": 1315536,
+                                            "operator_type": "HASH_JOIN",
+                                            "operator_timing": 0.000180085,
+                                            "operator_rows_scanned": 0,
+                                            "extra_info": {
+                                                "Join Type": "INNER",
+                                                "Conditions": "l_orderkey = o_orderkey",
+                                                "Estimated Cardinality": "82026"
+                                            },
+                                            "system_peak_buffer_memory": 0,
+                                            "cumulative_rows_scanned": 75175,
+                                            "cpu_time": 0.0006007529999999998,
+                                            "operator_name": "HASH_JOIN",
+                                            "cumulative_cardinality": 124628,
+                                            "operator_cardinality": 54814,
+                                            "children": [
+                                                {
+                                                    "cumulative_cardinality": 54814,
+                                                    "operator_cardinality": 54814,
+                                                    "cumulative_rows_scanned": 60175,
+                                                    "operator_name": "SEQ_SCAN",
+                                                    "cpu_time": 0.00041029199999999976,
+                                                    "operator_rows_scanned": 60175,
+                                                    "system_peak_buffer_memory": 0,
+                                                    "extra_info": {
+                                                        "Table": "tpch.main.lineitem",
+                                                        "Type": "Sequential Scan",
+                                                        "Projections": [
+                                                            "l_orderkey",
+                                                            "l_linenumber"
+                                                        ],
+                                                        "Dynamic Filters": "optional: l_orderkey>=1 AND optional: l_orderkey<=60000 AND optional: l_orderkey IN (4421, 6882, 10209, 15779, 17571, 29158, 35460, 39456, 39620, 44707, 45382, 52480, 52965, 55937, 57376, 59106) AND optional: l_orderkey>=4421 AND optional: l_orderkey<=59106",
+                                                        "Estimated Cardinality": "60175"
+                                                    },
+                                                    "operator_timing": 0.00041029199999999976,
+                                                    "system_peak_temp_dir_size": 0,
+                                                    "result_set_size": 877024,
+                                                    "operator_type": "TABLE_SCAN",
+                                                    "children": []
+                                                },
+                                                {
+                                                    "cumulative_cardinality": 15000,
+                                                    "operator_cardinality": 15000,
+                                                    "cumulative_rows_scanned": 15000,
+                                                    "operator_name": "SEQ_SCAN",
+                                                    "cpu_time": 0.000010375999999999999,
+                                                    "operator_rows_scanned": 15000,
+                                                    "system_peak_buffer_memory": 0,
+                                                    "extra_info": {
+                                                        "Table": "tpch.main.orders",
+                                                        "Type": "Sequential Scan",
+                                                        "Projections": "o_orderkey",
+                                                        "Estimated Cardinality": "15000"
+                                                    },
+                                                    "operator_timing": 0.000010375999999999999,
+                                                    "system_peak_temp_dir_size": 0,
+                                                    "result_set_size": 120000,
+                                                    "operator_type": "TABLE_SCAN",
+                                                    "children": []
+                                                }
+                                            ]
+                                        }
+                                    ]
+                                },
+                                {
+                                    "cumulative_cardinality": 16,
+                                    "operator_cardinality": 16,
+                                    "cumulative_rows_scanned": 15000,
+                                    "operator_name": "SEQ_SCAN",
+                                    "cpu_time": 0.0007888330000000002,
+                                    "operator_rows_scanned": 15000,
+                                    "system_peak_buffer_memory": 0,
+                                    "extra_info": {
+                                        "Table": "tpch.main.orders",
+                                        "Type": "Sequential Scan",
+                                        "Projections": "o_orderkey",
+                                        "Filters": "o_totalprice>400000.00",
+                                        "Estimated Cardinality": "3000"
+                                    },
+                                    "operator_timing": 0.0007888330000000002,
+                                    "system_peak_temp_dir_size": 0,
+                                    "result_set_size": 128,
+                                    "operator_type": "TABLE_SCAN",
+                                    "children": []
+                                }
+                            ]
+                        }
+                    ]
+                }
+            ]
+        }
+    ]
+}

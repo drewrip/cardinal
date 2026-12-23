@@ -170,7 +170,7 @@ async fn degree_loss_is_traced() {
 
 /// Where degrees come from: a group's count, an empty `HAVING`, a
 /// partition's row numbers, and a composite key; and where they bound
-/// rows: a join's fan-out.
+/// rows: a join's fan-out; and through a join on a unique key.
 #[tokio::test]
 async fn degree_evidence_is_traced() {
     let ctx = shop().await;
@@ -195,6 +195,8 @@ async fn degree_evidence_is_traced() {
     assert!(keyed.contains(&"key extension".to_string()), "{keyed:?}");
     let fanned = functions("SELECT * FROM users LEFT JOIN orders ON users.age = orders.user_id").await;
     assert!(fanned.contains(&"join fan-out".to_string()), "{fanned:?}");
+    let once = functions("SELECT * FROM orders JOIN users ON orders.user_id = users.id").await;
+    assert!(once.contains(&"join degree".to_string()), "{once:?}");
 }
 
 #[tokio::test]

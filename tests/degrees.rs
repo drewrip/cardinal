@@ -142,6 +142,8 @@ const JOINS: &[(&str, u64)] = &[
     ("join_orders_fk", 60_175),
     ("join_nation_customers", 100),
     ("join_lineitem_partsupp", 33_964),
+    // Selective orders and a join: lineitem's degree through it.
+    ("join_through_join", 112),
 ];
 
 /// Each join, with every probe and input as reference plans, but not its

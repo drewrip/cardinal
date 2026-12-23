@@ -192,7 +192,7 @@ async fn constraints_hold_on_data() {
     for i in 0..n {
         let ctx = dataset(&mut r).await;
         let sql = query(&mut r);
-        let options = Options { foreign_keys: keys(), ..Default::default() };
+        let options = Options { foreign_keys: keys(), degrees: true, ..Default::default() };
         let a = match Analysis::sql(&ctx, &sql).await.and_then(|q| q.options(options).build()) {
             Ok(a) => a,
             Err(e) => {
