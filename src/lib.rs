@@ -81,10 +81,11 @@ pub mod observed;
 pub mod properties;
 pub mod rules;
 pub mod trace;
+mod simplify;
 mod validate;
 
 pub use batch::Batch;
-pub use bounds::{Bounds, CheckStats, NodeBounds, PlanBounds, SearchStats};
+pub use bounds::{Bounds, CheckStats, Claims, NodeBounds, PlanBounds, SearchOptions, SearchStats, Simplify};
 pub use builder::Builder;
 pub use trace::{Constraint, FactInfo, FactRef, Proof, ProofStatus, Trace, TraceNode};
 
@@ -143,6 +144,11 @@ pub struct Analysis {
     nodes: Vec<Node>,
     /// The budgets of the bounds search's checks.
     limits: Limits,
+    /// How the bounds search runs, its [`Simplify::Auto`] decided.
+    search: SearchOptions,
+    /// The integer constants of the assertions the rules and pins made,
+    /// sorted: the bounds search tries them first.
+    constants: Vec<u64>,
     stats: BuildStats,
 }
 
@@ -245,12 +251,12 @@ impl Analysis {
     /// machine's load. Without facts they depend only on the query, not on
     /// the data.
     pub fn bounds(&self) -> Result<Bounds> {
-        Ok(self.with_search(|s| s.bounds()))
+        Ok(self.with_search(&[self.root.as_str()], |s| s.bounds()))
     }
 
     /// [`Analysis::bounds`], and how its solver checks went.
     pub fn bounds_with_stats(&self) -> Result<(Bounds, SearchStats)> {
-        Ok(self.with_search(|s| (s.bounds(), s.stats())))
+        Ok(self.with_search(&[self.root.as_str()], |s| (s.bounds(), s.stats())))
     }
 
     /// What building the analysis took.
@@ -272,7 +278,7 @@ impl Analysis {
     /// and how its solver checks went.
     pub fn node_bounds(&self, id: usize) -> Result<(Bounds, SearchStats)> {
         let var = &self.nodes.get(id).ok_or(Error::NoOperator(id))?.var;
-        Ok(self.with_search(|s| (s.range(&Int::new_const(var.as_str())), s.stats())))
+        Ok(self.with_search(&[var.as_str()], |s| (s.range(&Int::new_const(var.as_str())), s.stats())))
     }
 
     /// Proves the tightest range on every operator's output cardinality,
@@ -299,7 +305,7 @@ impl Analysis {
                 _ => None,
             })
             .collect();
-        let (ranges, total, stats) = self.with_search(|search| {
+        let (ranges, total, stats) = self.with_search(&vars, |search| {
             let cards: Vec<Int> = vars.iter().map(|v| Int::new_const(*v)).collect();
             let (ranges, total) = search.plan(&cards, &same);
             (ranges, total, search.stats())
@@ -331,9 +337,15 @@ impl Analysis {
     }
 
     /// Runs `f` on a search over the constraints, in a Z3 context of its
-    /// own ([`in_own_context`]).
-    fn with_search<R: Send + Sync>(&self, f: impl FnOnce(&bounds::Search) -> R + Send + Sync) -> R {
-        in_own_context(|| f(&bounds::Search::new(&self.constraints.recover(), &self.root, self.limits)))
+    /// own ([`in_own_context`]). Its targets are the variables `targets`,
+    /// and terms of them only: simplifying the constraints can eliminate
+    /// any other.
+    fn with_search<R: Send + Sync>(&self, targets: &[&str], f: impl FnOnce(&bounds::Search) -> R + Send + Sync) -> R {
+        in_own_context(|| {
+            let targets: Vec<Int> = targets.iter().map(|v| Int::new_const(*v)).collect();
+            let search = bounds::Search::new(&self.constraints.recover(), &self.root, &targets, self.limits, self.search, &self.constants);
+            f(&search)
+        })
     }
 
     /// Proves each side of `bounds` again, with a minimal set of the
@@ -459,6 +471,9 @@ pub struct Options {
     /// the only ones that bound rows by degrees, and nonlinear, so slower
     /// to solve. Defaults to true.
     pub degree_products: bool,
+    /// How the bounds search orders its claims, and whether it simplifies
+    /// the constraints first. Defaults to [`SearchOptions::default`].
+    pub search: SearchOptions,
 }
 
 impl Default for Options {
@@ -470,6 +485,7 @@ impl Default for Options {
             limits: Limits::default(),
             degrees: false,
             degree_products: true,
+            search: SearchOptions::default(),
         }
     }
 }

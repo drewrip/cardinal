@@ -180,6 +180,7 @@ pub async fn holdout(args: HoldoutArgs) -> Result<()> {
     let c = &args.common;
     let mut bench = Benchmark::load(&c.data, &c.bench).await?;
     bench.degrees = c.degrees;
+    bench.search = c.search();
     bench.require_prepared()?;
     let sw = args.switches();
     if sw.operators && bench.operator_truth.is_empty() {

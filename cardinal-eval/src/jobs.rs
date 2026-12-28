@@ -16,11 +16,11 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Result, anyhow, bail};
 use cardinal::observed::ObservedPlan;
-use cardinal::{Analysis, Bounds, BuildStats, Builder, CheckStats, Limits, Operator};
+use cardinal::{Analysis, Bounds, BuildStats, Builder, Limits, Operator, SearchStats};
 use rand::seq::IteratorRandom;
 
 use crate::bench::{Benchmark, OperatorTruth};
-use crate::record::{BuildRecord, Checks, Record, Run, Times};
+use crate::record::{BuildRecord, Checks, Record, Run, SearchSteps, Times};
 
 /// What a job bounds.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -52,23 +52,23 @@ pub struct Outcome {
     /// The bounds, one per operator for [`What::Plan`].
     pub bounds: Vec<Bounds>,
     pub build: BuildStats,
-    pub search: CheckStats,
+    pub search: SearchStats,
     pub search_time: Duration,
 }
 
 impl Outcome {
     pub fn limited(&self) -> bool {
-        self.build.link_checks.limited + self.search.limited > 0
+        self.build.link_checks.limited + self.search.checks.limited > 0
     }
 
     pub fn timed_out(&self) -> bool {
-        self.build.link_checks.timed_out + self.search.timed_out > 0
+        self.build.link_checks.timed_out + self.search.checks.timed_out > 0
     }
 
     /// What must be the same however the job is run: the bounds, and the
     /// work Z3 did.
     fn fingerprint(&self) -> (Vec<Bounds>, u64, u64) {
-        (self.bounds.clone(), self.build.link_checks.rlimit, self.search.rlimit)
+        (self.bounds.clone(), self.build.link_checks.rlimit, self.search.checks.rlimit)
     }
 }
 
@@ -152,7 +152,7 @@ impl<'b> Builders<'b> {
                 (p.nodes.into_iter().map(|n| n.bounds).collect(), s)
             }
         };
-        let outcome = Outcome { bounds, build: a.stats().clone(), search: search.checks, search_time: start.elapsed() };
+        let outcome = Outcome { bounds, build: a.stats().clone(), search, search_time: start.elapsed() };
         Ok((outcome, ops))
     }
 }
@@ -182,7 +182,8 @@ pub fn fill(r: &mut Record, result: &Result<Outcome, String>, plan_time: Duratio
             }
             r.time_ms = Times::of(plan_time, &o.build, o.search_time);
             r.build = Some(BuildRecord::from(&o.build));
-            r.search = Some(Checks::from(o.search));
+            r.search = Some(Checks::from(o.search.checks));
+            r.search_steps = Some(SearchSteps::from(&o.search));
         }
     }
 }

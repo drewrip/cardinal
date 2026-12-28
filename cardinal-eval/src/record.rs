@@ -16,7 +16,7 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
-use cardinal::{Bounds, BuildStats, CheckStats};
+use cardinal::{Bounds, BuildStats, CheckStats, SearchStats};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -79,6 +79,9 @@ pub struct Record {
     pub time_ms: Times,
     pub build: Option<BuildRecord>,
     pub search: Option<Checks>,
+    /// The search's claims by step, and its simplification.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub search_steps: Option<SearchSteps>,
     /// `contended` or `exclusive` (§1.8).
     pub timing: String,
     pub error: Option<String>,
@@ -185,6 +188,45 @@ pub struct Checks {
 impl From<CheckStats> for Checks {
     fn from(c: CheckStats) -> Checks {
         Checks { sat: c.sat, unsat: c.unsat, limited: c.limited, timed_out: c.timed_out, incomplete: c.incomplete, rlimit: c.rlimit }
+    }
+}
+
+/// [`SearchStats`]' claims by step and simplification.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SearchSteps {
+    pub cap: u32,
+    pub scan: u32,
+    pub tight: u32,
+    pub shortcut: u32,
+    pub jump: u32,
+    pub bisection: u32,
+    pub lower: u32,
+    pub equal: u32,
+    /// Whether the constraints were simplified, and their assertions
+    /// before and after.
+    pub simplified: bool,
+    pub simplify_ms: u64,
+    pub assertions_before: usize,
+    pub assertions_after: usize,
+}
+
+impl From<&SearchStats> for SearchSteps {
+    fn from(s: &SearchStats) -> SearchSteps {
+        let c = s.claims;
+        SearchSteps {
+            cap: c.cap,
+            scan: c.scan,
+            tight: c.tight,
+            shortcut: c.shortcut,
+            jump: c.jump,
+            bisection: c.bisection,
+            lower: c.lower,
+            equal: c.equal,
+            simplified: s.simplify.simplified > 0,
+            simplify_ms: s.simplify.time.as_millis() as u64,
+            assertions_before: s.simplify.before,
+            assertions_after: s.simplify.after,
+        }
     }
 }
 

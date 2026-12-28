@@ -27,6 +27,7 @@ pub async fn own_plan(args: OwnPlanArgs) -> Result<()> {
     let c = &args.common;
     let mut bench = Benchmark::load(&c.data, &c.bench).await?;
     bench.degrees = c.degrees;
+    bench.search = c.search();
     bench.require_prepared()?;
     let targets: Vec<String> = bench
         .q_target

@@ -18,7 +18,7 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result, anyhow, bail};
 use cardinal::observed::{Catalog, ObservedPlan, from_duckdb, from_postgres, from_snowflake};
-use cardinal::{Analysis, Builder, ForeignKey, Options};
+use cardinal::{Analysis, Builder, ForeignKey, Options, SearchOptions};
 use datafusion::prelude::SessionContext;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -84,6 +84,8 @@ pub struct Benchmark {
     pub catalog: Arc<Catalog>,
     /// Whether analyses track key degrees ([`Options::degrees`]).
     pub degrees: bool,
+    /// How the bounds search runs ([`Options::search`]).
+    pub search: SearchOptions,
 }
 
 impl Benchmark {
@@ -137,6 +139,7 @@ impl Benchmark {
             catalog,
             dir,
             degrees: false,
+            search: SearchOptions::default(),
         })
     }
 
@@ -150,9 +153,9 @@ impl Benchmark {
     }
 
     /// The analysis options every eval uses: the benchmark's foreign keys,
-    /// and degrees if asked for.
+    /// and degrees and the search as asked for.
     pub fn options(&self) -> Options {
-        Options { foreign_keys: self.foreign_keys.clone(), degrees: self.degrees, ..Default::default() }
+        Options { foreign_keys: self.foreign_keys.clone(), degrees: self.degrees, search: self.search, ..Default::default() }
     }
 
     /// Query `q` as DataFusion plans it, against the benchmark's tables.

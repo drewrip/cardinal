@@ -20,7 +20,7 @@ use z3::ast::Int;
 use crate::analysis::{Analyzer, ScanKind};
 use crate::observed::{self, Catalog, ObservedPlan};
 use crate::trace::{FactClaim, FactInfo, FactRef, Trace};
-use crate::{Analysis, BuildStats, Options, Result, in_own_context, joint, link};
+use crate::{Analysis, BuildStats, Options, Result, SearchOptions, Simplify, in_own_context, joint, link};
 
 /// An [`Analysis`] being made: the query to bound, the [`Options`], the
 /// executed plans of other queries to analyze it with
@@ -347,6 +347,14 @@ fn analyze(
         degree_products: a.products.get(),
         ..stats
     };
+    let search = SearchOptions {
+        simplify: match options.search.simplify.decide(options.degrees, constraints.len()) {
+            true => Simplify::Always,
+            false => Simplify::Never,
+        },
+        ..options.search
+    };
+    let constants = a.constants.into_inner().1.into_iter().collect();
     let mut nodes = a.nodes;
     nodes.truncate(own);
     Analysis {
@@ -359,6 +367,8 @@ fn analyze(
         text: text.map(OnceLock::from).unwrap_or_default(),
         nodes,
         limits: options.limits,
+        search,
+        constants,
         stats,
     }
 }

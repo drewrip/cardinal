@@ -9,7 +9,7 @@
 //! walked, [link](crate::link) relates operators off one path.
 
 use std::cell::RefCell;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::panic::Location;
 use std::sync::Arc;
 
@@ -19,7 +19,7 @@ use datafusion::common::tree_node::{TreeNode, TreeNodeRecursion};
 use datafusion::datasource::source_as_provider;
 use datafusion::logical_expr::logical_plan::{LogicalPlan, TableScan};
 use datafusion::logical_expr::{BinaryExpr, Expr, TableProviderFilterPushDown};
-use z3::ast::{Ast, Bool, Int};
+use z3::ast::{Ast, Bool, Dynamic, Int};
 use z3::{Params, Solver};
 
 use crate::ForeignKey;
@@ -188,6 +188,9 @@ pub struct Analyzer<'a> {
     pub(crate) referenced_sizes: bool,
     /// The budgets of [link](crate::link)'s checks.
     pub(crate) limits: crate::Limits,
+    /// The integer constants of every assertion, for the bounds search
+    /// ([`crate::bounds::numerals`]), and the terms walked for them.
+    pub(crate) constants: RefCell<(HashSet<Dynamic>, BTreeSet<u64>)>,
 }
 
 /// One assertion: the frame of the node it was made for (none for one
@@ -366,6 +369,7 @@ impl<'a> Analyzer<'a> {
             table_columns: HashMap::new(),
             referenced_sizes: false,
             limits: crate::Limits::default(),
+            constants: RefCell::default(),
         }
     }
 
@@ -488,12 +492,20 @@ impl<'a> Analyzer<'a> {
                 rule: None,
             });
         }
+        self.constants_of(&b);
         self.solver.assert(b);
+    }
+
+    /// Collects the integer constants of `b`, an assertion.
+    fn constants_of(&self, b: &Bool) {
+        let (seen, out) = &mut *self.constants.borrow_mut();
+        crate::bounds::numerals(&Dynamic::from_ast(b), seen, out);
     }
 
     /// Asserts `b`, kept out of the trace's log: the caller traces it
     /// itself.
     pub(crate) fn assert_untraced(&self, b: Bool) {
+        self.constants_of(&b);
         self.solver.assert(b);
     }
 
@@ -507,6 +519,7 @@ impl<'a> Analyzer<'a> {
                 let frame = self.owners.last().copied();
                 self.log.borrow_mut().push(Logged { expr: claim.clone(), frame, at, rule: Some(name) });
             }
+            self.constants_of(&claim);
             self.solver.assert(claim);
         }
     }

@@ -4,7 +4,7 @@
 use std::path::PathBuf;
 
 use anyhow::Result;
-use cardinal::Limits;
+use cardinal::{Limits, SearchOptions, Simplify};
 use clap::{Args, ValueEnum};
 use serde_json::{Map, Value, json};
 
@@ -18,6 +18,13 @@ pub enum Timing {
     Contended,
     /// One job at a time, on one core (macOS: on performance cores).
     Exclusive,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum SimplifyArg {
+    Auto,
+    Always,
+    Never,
 }
 
 /// The switches every eval takes.
@@ -47,6 +54,13 @@ pub struct Common {
     /// 1 to shrink them.
     #[arg(long, default_value_t = 1.0, conflicts_with = "unbounded")]
     pub budget_scale: f64,
+    /// The bounds search only bisects (`SearchOptions::ordered` off).
+    #[arg(long)]
+    pub plain_search: bool,
+    /// When the bounds search simplifies the constraints first
+    /// (`SearchOptions::simplify`).
+    #[arg(long, value_enum, default_value = "auto")]
+    pub simplify: SimplifyArg,
     #[arg(long, value_enum, default_value = "contended")]
     pub timing: Timing,
     /// Jobs run again alone after the run, which must agree.
@@ -81,6 +95,16 @@ impl Common {
         }
     }
 
+    /// How the bounds search runs.
+    pub fn search(&self) -> SearchOptions {
+        let simplify = match self.simplify {
+            SimplifyArg::Auto => Simplify::Auto,
+            SimplifyArg::Always => Simplify::Always,
+            SimplifyArg::Never => Simplify::Never,
+        };
+        SearchOptions { ordered: !self.plain_search, simplify }
+    }
+
     pub fn threads(&self) -> usize {
         self.threads.unwrap_or_else(physical_cores)
     }
@@ -100,7 +124,7 @@ impl Common {
             "manifest": bench.manifest,
             "revision": revision(),
             "switches": switches,
-            "options": {"max_product": bench.options().max_product, "degrees": bench.options().degrees, "foreign_keys": bench.foreign_keys.len(), "limits": format!("{limits:?}")},
+            "options": {"max_product": bench.options().max_product, "degrees": bench.options().degrees, "search": format!("{:?}", bench.options().search), "foreign_keys": bench.foreign_keys.len(), "limits": format!("{limits:?}")},
             "seed": self.seed,
             "q_ref": q_ref,
             "q_target": q_target,
