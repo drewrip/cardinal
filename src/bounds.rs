@@ -13,8 +13,8 @@
 //! 1. **Cap**: `X <= 2^30`, with the first check's larger budget. Not
 //!    proven, there is no upper bound.
 //! 2. **Scan**: the constraints' integer constants (row counts, pins,
-//!    limits, literals), from the top, until one is not proven. The bound
-//!    is most often one of them.
+//!    limits, literals), from the top, until one is refuted or a second
+//!    is left undecided. The bound is most often one of them.
 //! 3. **Tight**: `X <= hi - 1`. Refuted, `hi` is the bound after one
 //!    refutation. Claimed again whenever a constant is proven.
 //! 4. **Shortcut**: when `hi` is `f` or `f + 1` and `f` is the proven
@@ -652,11 +652,17 @@ impl Search {
     /// proofs, which are cheap, save refutations, which need a model (see
     /// the [module docs](self)).
     fn ordered_upper(&self, i: usize, mut lo: u64, mut hi: u64) -> u64 {
-        // The constants, from the top, until one is not proven.
+        // The constants, from the top, until one is refuted, or a second
+        // left undecided: a claim Z3 gives up on can be harder than a
+        // stronger one below it.
         let scan: Vec<u64> = self.constants.iter().rev().copied().filter(|&c| lo < c && c < hi).collect();
+        let mut undecided = false;
         for c in scan {
+            let unknown = self.stats.get().checks.unknown();
             if self.proves_at_most(i, c, Step::Scan) {
                 hi = c;
+            } else if !undecided && self.stats.get().checks.unknown() > unknown {
+                undecided = true;
             } else {
                 lo = self.raised(i, c + 1, hi);
                 break;
